@@ -17,6 +17,12 @@ public:
   settings_.division=std::clamp(s.division,1u,8u);settings_.octaves=std::clamp(s.octaves,1u,3u);
   step_=sr_*60/settings_.bpm/settings_.division;
  }
+ void setTempo(double bpm) noexcept {
+  bpm=std::clamp(finiteOr(bpm,120),30.,300.);
+  if(bpm==settings_.bpm)return;
+  const double newStep=sr_*60/bpm/settings_.division;
+  until_*=newStep/step_;gate_*=newStep/step_;step_=newStep;settings_.bpm=bpm;
+ }
  template<class Sink> void input(const MidiEvent& e,Sink& sink) noexcept {
   if(!settings_.enabled||e.channel!=0){sink(e);return;}
   const auto n=static_cast<unsigned>(e.note);
