@@ -36,7 +36,7 @@ jobs:
           path: out/
           if-no-files-found: error
           retention-days: 14
-      - name: Validate VST3 with pinned pluginval
+      - name: Validate VST3 with pluginval level 10
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -50,7 +50,7 @@ jobs:
           if (!$exe -or !$bundle) { throw 'Validator or bundle missing' }
           New-Item -ItemType Directory -Path validation -Force | Out-Null
           $logs = (Resolve-Path validation).Path
-          $args = '--strictness-level 5 --validate-in-process --timeout-ms 60000 --output-dir "' + $logs + '" --validate "' + $bundle.FullName + '"'
+          $args = '--strictness-level 10 --validate-in-process --timeout-ms 60000 --output-dir "' + $logs + '" --validate "' + $bundle.FullName + '"'
           $p = Start-Process -FilePath $exe.FullName -ArgumentList $args -Wait -PassThru
           Get-ChildItem validation -Recurse -File | ForEach-Object { Get-Content $_.FullName }
           if ($p.ExitCode -ne 0) { throw "pluginval exit code $($p.ExitCode)" }
