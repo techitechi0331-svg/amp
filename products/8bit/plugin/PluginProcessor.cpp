@@ -2,6 +2,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "Instrument.hpp"
 #include "Preview.hpp"
+#include "Transport.hpp"
 #include "Editor.hpp"
 #include <atomic>
 #include <memory>
@@ -88,22 +89,32 @@ class Processor final : public juce::AudioProcessor {
  std::atomic<float> peakLeft{0},peakRight{0};
  std::unique_ptr<Preview> preview_=std::make_unique<Preview>();
  double sampleRate=48000;
+ TransportTracker transport_;
  int active=-1,prevChip=-1,prevArp=-1,prevDiv=-1,prevOct=-1,prevOrder=-1;
  float prevGate=-1;
  bool prepared=false;
  float value(Param p)const noexcept{return params[p]->load(std::memory_order_relaxed);}
  int index(Param p,int max)const noexcept{return std::clamp(static_cast<int>(std::lround(finiteOr(value(p),0))),0,max);}
- ArpSettings arp() {
-  double tempo=value(bpm);
-  if(value(sync)>.5f)if(auto* head=getPlayHead())if(auto pos=head->getPosition())if(auto b=pos->getBpm())tempo=*b;
+ HostPosition readHost(){
+  HostPosition p;p.bpm=value(bpm);
+  if(auto* head=getPlayHead())if(auto pos=head->getPosition()){
+   p.known=true;p.playing=pos->getIsPlaying();
+   if(auto tempo=pos->getBpm()){p.bpm=*tempo;if(auto q=pos->getPpqPosition()){p.hasPpq=true;p.ppq=*q;}}
+   if(auto samples=pos->getTimeInSamples()){p.hasSamples=true;p.samples=*samples;}
+  }
+  return p;
+ }
+ ArpSettings arp(const HostPosition& host) {
+  const double tempo=value(sync)>.5f?finiteOr(host.bpm,value(bpm)):value(bpm);
   return {value(arpEnabled)>.5f,tempo,value(gate),1u<<index(division,3),static_cast<unsigned>(index(octaves,2)+1),static_cast<ArpOrder>(index(order,2))};
  }
- void applyControls(){
+ void applyControls(unsigned frames){
   int m=index(mode,3),mp=index(modernPreset,static_cast<int>(patches.size()-1)),cp=index(chipPreset,static_cast<int>(factoryChipPresets.size()-1));
   const int ae=index(arpEnabled,1),di=index(division,3),oc=index(octaves,2),od=index(order,2);const float ga=value(gate);
-  const auto settings=arp();
+  const auto host=readHost();const auto settings=arp(host);
+  const auto timing=transport_.update(m==0&&settings.enabled&&value(sync)>.5f,host,frames,sampleRate);
   bool force=resetRequested.exchange(false);
-  const bool changed=m!=active||force||(m==0&&(ae!=prevArp||di!=prevDiv||oc!=prevOct||od!=prevOrder||ga!=prevGate));
+  const bool changed=m!=active||force||timing.reset||(m==0&&(ae!=prevArp||di!=prevDiv||oc!=prevOct||od!=prevOrder||ga!=prevGate));
   auto& engine=engines[static_cast<unsigned>(m)];
   if(changed){
    engine.setGain(0);engine.resetPlayback(settings);active=m;
@@ -115,7 +126,7 @@ class Processor final : public juce::AudioProcessor {
    if(value(editSound)>.5f)engine.updateModernLive(p.basic);
   }
   preview_->configure(static_cast<unsigned>(m),static_cast<unsigned>(cp),p,value(editSound)>.5f,value(gain),force);
-  engine.setTempo(settings.bpm);engine.setGain(value(gain));
+  engine.setTempo(settings.bpm);engine.setHostGrid(timing.grid,timing.ppq);engine.setGain(value(gain));
   prevChip=cp;prevArp=ae;prevDiv=di;prevOct=oc;prevOrder=od;prevGate=ga;
  }
 public:
@@ -140,7 +151,7 @@ public:
  void changeProgramName(int,const juce::String&)override{}
  bool isBusesLayoutSupported(const BusesLayout& l)const override{return l.getMainInputChannelSet().isDisabled()&&l.getMainOutputChannelSet()==juce::AudioChannelSet::stereo();}
  void prepareToPlay(double sr,int)override{
-  sampleRate=sr;
+  sampleRate=sr;transport_.reset();
   for(unsigned i=0;i<engines.size();++i)engines[i].prepare(sr,static_cast<InstrumentMode>(i),{},i==3?OutputProfile::dmgApprox:i?OutputProfile::nesFrontLoader:OutputProfile::clean);
   preview_->prepare(sr);active=-1;peakLeft.store(0);peakRight.store(0);prepared=true;setLatencySamples(Instrument::latencySamples);
  }
@@ -150,7 +161,7 @@ public:
   juce::ScopedNoDenormals guard;buffer.clear();
   const int n=buffer.getNumSamples();
   if(!prepared||buffer.getNumChannels()<2||n<=0){midi.clear();peakLeft.store(0);peakRight.store(0);return;}
-  applyControls();
+  applyControls(static_cast<unsigned>(n));
   std::size_t used=0;bool overflow=false;
   for(const auto meta:midi){
    if(meta.numBytes<2||meta.samplePosition<0||meta.samplePosition>=n)continue;
