@@ -1,6 +1,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "Instrument.hpp"
+#include "Editor.hpp"
 #include <atomic>
 #include <memory>
 
@@ -8,8 +9,8 @@ namespace {
 using namespace ise;
 using namespace ise::chip;
 using APVTS=juce::AudioProcessorValueTreeState;
-enum Param { mode,modernPreset,chipPreset,gain,arpEnabled,bpm,sync,division,octaves,order,gate,paramCount };
-constexpr std::array<const char*,paramCount> ids{"mode","modernPreset","chipPreset","gain","arpEnabled","bpm","sync","division","octaves","order","gate"};
+enum Param { mode,modernPreset,chipPreset,gain,arpEnabled,bpm,sync,division,octaves,order,gate,editSound,waveShape,duty,attack,decay,sustain,release,glide,pitchEnv,pitchTime,noiseRate,paramCount };
+constexpr std::array<const char*,paramCount> ids{"mode","modernPreset","chipPreset","gain","arpEnabled","bpm","sync","division","octaves","order","gate","editSound","waveShape","duty","attack","decay","sustain","release","glide","pitchEnv","pitchTime","noiseRate"};
 APVTS::ParameterLayout layout(){
  APVTS::ParameterLayout p;
  auto choice=[&](Param i,const char* name,juce::StringArray choices,int def){p.add(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID{ids[i],1},name,choices,def));};
@@ -22,7 +23,22 @@ APVTS::ParameterLayout layout(){
  flag(arpEnabled,"Arpeggiator (Modern)",false);number(bpm,"Internal BPM",30,300,.1f,120);flag(sync,"Follow host BPM",true);
  choice(division,"Arp division",{"1/4","1/8","1/16","1/32"},2);
  choice(octaves,"Arp octaves",{"1","2","3"},0);choice(order,"Arp direction",{"Up","Down","Up-down"},0);
- number(gate,"Arp gate",.05f,.99f,.01f,.65f);return p;
+ number(gate,"Arp gate",.05f,.99f,.01f,.65f);
+ flag(editSound,"Edit sound (Modern)",false);
+ choice(waveShape,"Wave",{"Pulse","Triangle","Saw","Sine","Custom","Noise"},0);
+ number(duty,"Pulse duty",.01f,.99f,.001f,.5f);
+ number(attack,"Attack (s)",.001f,2,.001f,.003f);
+ number(decay,"Decay (s)",.001f,2,.001f,.12f);
+ number(sustain,"Sustain",0,1,.001f,.8f);
+ number(release,"Release (s)",.002f,2,.001f,.07f);
+ number(glide,"Glide (s)",0,2,.001f,0);
+ number(pitchEnv,"Pitch envelope (st)",-48,48,.1f,0);
+ number(pitchTime,"Pitch time (s)",0,2,.001f,.08f);
+ number(noiseRate,"Noise rate (Hz)",100,22000,1,8000);
+ for(unsigned i=0;i<32;++i){auto id="wavePoint"+juce::String(i);
+  int initial=static_cast<int>(std::lround(7.5+7*std::sin(2*std::numbers::pi*i/32)));
+  p.add(std::make_unique<juce::AudioParameterInt>(juce::ParameterID{id,1},"Wave point "+juce::String(i+1),0,15,initial));}
+ return p;
 }
 class Processor final : public juce::AudioProcessor {
  APVTS state{*this,nullptr,"IROHA8BIT_STATE_V1",layout()};
@@ -30,9 +46,35 @@ class Processor final : public juce::AudioProcessor {
  std::array<Instrument,4> engines{};
  std::array<ModernPatch,modernPresets.size()> patches{};
  std::array<MidiEvent,4096> events{};
+ std::array<std::atomic<float>*,32> waveParams{};
+ std::array<unsigned,32> lastWave{};
+ std::array<Wave32,32> waveBasis{};
+ Wave32 editedWave{};
+ bool waveReady=false;
+ ModernPatch soundPatch(int preset){
+  auto p=patches[static_cast<unsigned>(preset)];
+  if(value(editSound)<.5f)return p;
+  p.wave=static_cast<ModernWave>(index(waveShape,5));p.basic.duty=value(duty);
+  p.basic.envelope={value(attack),value(decay),value(sustain),value(release)};
+  p.glideSeconds=value(glide);p.pitchSemitones=value(pitchEnv);p.pitchSeconds=value(pitchTime);p.noiseHz=value(noiseRate);
+  if(p.wave==ModernWave::custom){
+   std::array<unsigned,32> current{};
+   for(unsigned i=0;i<32;++i)current[i]=static_cast<unsigned>(std::clamp(std::lround(finiteOr(waveParams[i]->load(std::memory_order_relaxed),0)),0l,15l));
+   if(!waveReady||current!=lastWave){
+    editedWave={};
+    for(unsigned i=0;i<32;++i)for(unsigned k=1;k<16;++k){
+     editedWave.cosine[k]+=current[i]*waveBasis[i].cosine[k];
+     editedWave.sine[k]+=current[i]*waveBasis[i].sine[k];
+    }
+    lastWave=current;waveReady=true;
+   }
+   p.custom=editedWave;
+  }
+  return p;
+ }
  std::atomic<bool> resetRequested{false};
  double sampleRate=48000;
- int active=-1,prevModern=-1,prevChip=-1,prevArp=-1,prevDiv=-1,prevOct=-1,prevOrder=-1;
+ int active=-1,prevChip=-1,prevArp=-1,prevDiv=-1,prevOct=-1,prevOrder=-1;
  float prevGate=-1;
  bool prepared=false;
  float value(Param p)const noexcept{return params[p]->load(std::memory_order_relaxed);}
@@ -51,16 +93,20 @@ class Processor final : public juce::AudioProcessor {
   auto& engine=engines[static_cast<unsigned>(m)];
   if(changed){
    engine.setGain(0);engine.resetPlayback(settings);active=m;
-   if(m==0)engine.setModernPatch(patches[static_cast<unsigned>(mp)]);else engine.selectPreset(static_cast<unsigned>(cp));
-  }else if(m==0&&mp!=prevModern)engine.setModernPatch(patches[static_cast<unsigned>(mp)]);
-  else if(m!=0&&cp!=prevChip)engine.selectPreset(static_cast<unsigned>(cp));
+   if(m!=0)engine.selectPreset(static_cast<unsigned>(cp));
+  }else if(m!=0&&cp!=prevChip)engine.selectPreset(static_cast<unsigned>(cp));
+  if(m==0)engine.setModernPatch(soundPatch(mp));
   engine.setTempo(settings.bpm);engine.setGain(value(gain));
-  prevModern=mp;prevChip=cp;prevArp=ae;prevDiv=di;prevOct=oc;prevOrder=od;prevGate=ga;
+  prevChip=cp;prevArp=ae;prevDiv=di;prevOct=oc;prevOrder=od;prevGate=ga;
  }
 public:
  Processor():AudioProcessor(BusesProperties().withOutput("Stereo Out",juce::AudioChannelSet::stereo(),true)){
   for(unsigned i=0;i<params.size();++i)params[i]=state.getRawParameterValue(ids[i]);
   for(unsigned i=0;i<patches.size();++i)patches[i]=modernPatch(i);
+  for(unsigned i=0;i<32;++i){
+   waveParams[i]=state.getRawParameterValue("wavePoint"+juce::String(i));
+   for(unsigned k=1;k<16;++k){const double a=2*std::numbers::pi*k*i/32;waveBasis[i].cosine[k]=std::cos(a)/120;waveBasis[i].sine[k]=std::sin(a)/120;}
+  }
   setLatencySamples(Instrument::latencySamples);
  }
  const juce::String getName()const override{return "IROHA 8BIT";}
@@ -105,7 +151,7 @@ public:
   }
  }
  bool hasEditor()const override{return true;}
- juce::AudioProcessorEditor* createEditor()override{return new juce::GenericAudioProcessorEditor(*this);}
+ juce::AudioProcessorEditor* createEditor()override{return new iroha::Editor(*this,state);}
  void getStateInformation(juce::MemoryBlock& dest)override{if(auto xml=state.copyState().createXml())copyXmlToBinary(*xml,dest);}
  void setStateInformation(const void* data,int size)override{
   if(size<=0||size>1024*1024)return;
