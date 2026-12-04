@@ -119,6 +119,9 @@ public:
  }
  // Call on the audio thread, or before rendering. Patch is captured per new voice.
  void setPatch(const PatchType& p) noexcept { patch_=p; }
+ template<class Fn> void forActiveVoices(Fn&& fn) noexcept {
+  for(auto& v:voices_)if(v.dsp.active())fn(v.dsp);
+ }
  void setMasterGain(double gain) noexcept {masterTarget_=std::clamp(finiteOr(gain,masterTarget_),0.0,2.0);masterGain_.setTarget(masterTarget_);}
  void setBendRange(double semitones) noexcept { bendRange_=std::clamp(finiteOr(semitones,2),0.0,48.0); }
  std::size_t activeVoices() const noexcept { std::size_t n=0;for(const auto& v:voices_)n+=v.dsp.active();return n; }
