@@ -1,0 +1,38 @@
+name: IROHA 8BIT VST3
+on:
+  push:
+    paths:
+      - 'products/8bit/**'
+      - 'engine/**'
+      - 'CMakeLists.txt'
+      - '.github/workflows/vst3-ci.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: vst3-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: cmake -S . -B build -A x64 -DISE_BUILD_VST3=ON -DBUILD_TESTING=OFF
+      - run: cmake --build build --config Release --target Iroha8Bit_VST3 --parallel 2
+      - name: Verify bundle
+        shell: pwsh
+        run: |
+          $bundle = Get-ChildItem build -Recurse -Directory -Filter 'IROHA 8BIT.vst3' | Select-Object -First 1
+          if (!$bundle) { throw 'VST3 bundle missing' }
+          $binary = Get-ChildItem $bundle.FullName -Recurse -File -Filter '*.vst3' | Select-Object -First 1
+          if (!$binary) { throw 'VST3 binary missing' }
+          Write-Host $binary.FullName
+          New-Item -ItemType Directory -Path out -Force | Out-Null
+          Copy-Item $bundle.FullName out -Recurse -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: IROHA-8BIT-Windows-x64-alpha
+          path: out/
+          if-no-files-found: error
+          retention-days: 14
