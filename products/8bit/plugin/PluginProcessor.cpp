@@ -53,8 +53,14 @@ class Processor final : public juce::AudioProcessor {
  std::array<std::atomic<float>*,paramCount> params{};
  ParameterTransaction transactions_;
  std::array<float,paramCount+32> snapshot_{};
+ std::atomic<std::uint64_t> restoreSerial_{0};
+ std::uint64_t capturedRestore_=0,appliedRestore_=0;
  void captureParameters() noexcept {
-  transactions_.capture(snapshot_,[&](std::size_t i){return i<paramCount?params[i]->load():waveParams[i-paramCount]->load();});
+  std::uint64_t serial=0;
+  if(transactions_.capture(snapshot_,[&](std::size_t i){
+   if(i==0)serial=restoreSerial_.load();
+   return i<paramCount?params[i]->load():waveParams[i-paramCount]->load();
+  }))capturedRestore_=serial;
  }
  std::array<Instrument,4> engines{};
  std::array<ModernPatch,modernPresets.size()> patches{};
@@ -119,7 +125,9 @@ class Processor final : public juce::AudioProcessor {
   const int ae=index(arpEnabled,1),di=index(division,3),oc=index(octaves,2),od=index(order,2);const float ga=value(gate);
   const auto host=readHost();const auto settings=arp(host);
   const auto timing=transport_.update(m==0&&settings.enabled&&value(sync)>.5f,host,frames,sampleRate);
-  bool force=resetRequested.exchange(false);
+  const bool restored=capturedRestore_!=appliedRestore_;
+  appliedRestore_=capturedRestore_;
+  bool force=resetRequested.exchange(false)||restored;
   const bool changed=m!=active||force||timing.reset||(m==0&&(ae!=prevArp||di!=prevDiv||oc!=prevOct||od!=prevOrder||ga!=prevGate));
   auto& engine=engines[static_cast<unsigned>(m)];
   if(changed){
@@ -196,7 +204,7 @@ public:
  void setStateInformation(const void* data,int size)override{
   if(size<=0||size>1024*1024)return;
   if(auto xml=getXmlFromBinary(data,size))if(xml->hasTagName(state.state.getType())){
-   auto tree=juce::ValueTree::fromXml(*xml);if(tree.isValid()){ParameterTransaction::Scope transaction(transactions_);state.replaceState(tree);resetRequested.store(true);}
+   auto tree=juce::ValueTree::fromXml(*xml);if(tree.isValid()){ParameterTransaction::Scope transaction(transactions_);state.replaceState(tree);restoreSerial_.fetch_add(1);}
   }
  }
 };
