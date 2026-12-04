@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(IrohaSynthEngine VERSION 0.9.0 LANGUAGES CXX)
+project(IrohaSynthEngine VERSION 0.9.1 LANGUAGES C CXX)
 add_library(ise_core INTERFACE)
 target_include_directories(ise_core INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/engine/core")
 target_compile_features(ise_core INTERFACE cxx_std_20)
