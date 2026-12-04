@@ -33,6 +33,37 @@ int main(){
   // Duplicate notes release FIFO, not every copy.
   s.reset();const std::array dup{MidiEvent{0,EventType::noteOn,0,60,127},MidiEvent{1,EventType::noteOn,0,60,127},MidiEvent{2,EventType::noteOff,0,60,0}};
   s.render(a,dup);for(int i=0;i<12;++i)s.render(a);check(s.activeVoices()==1,"duplicate FIFO");
+  // A stolen old press still owns its first FIFO note-off.
+  Synth<1> single;single.prepare(sr);single.setPatch(p);
+  single.applyEvent({0,EventType::noteOn,0,60,127});
+  single.applyEvent({0,EventType::noteOn,0,60,127});
+  check(single.steals()==1,"same-key steal");
+  single.applyEvent({0,EventType::noteOff,0,60,0});
+  for(int i=0;i<12;++i)single.render(a);
+  check(single.activeVoices()==1,"stolen press off must not release replacement");
+  single.applyEvent({0,EventType::noteOff,0,60,0});
+  for(int i=0;i<12;++i)single.render(a);
+  check(single.activeVoices()==0,"replacement released by own off");
+  single.reset();
+  single.applyEvent({0,EventType::noteOn,0,60,127});
+  single.applyEvent({0,EventType::noteOn,0,61,127});
+  single.applyEvent({0,EventType::noteOn,0,60,127});
+  single.applyEvent({0,EventType::allSoundOff,0,0,0});
+  single.applyEvent({0,EventType::noteOn,0,60,127});
+  single.applyEvent({0,EventType::noteOff,0,60,0});
+  for(int i=0;i<12;++i)single.render(a);
+  check(single.activeVoices()==0,"panic clears outstanding ledger");
+  single.reset();
+  single.applyEvent({0,EventType::noteOn,0,60,127});
+  single.applyEvent({0,EventType::noteOn,0,60,127});
+  single.applyEvent({0,EventType::sustain,0,0,127});
+  single.applyEvent({0,EventType::noteOff,0,60,0});
+  single.applyEvent({0,EventType::noteOff,0,60,0});
+  for(int i=0;i<12;++i)single.render(a);
+  check(single.activeVoices()==1,"replacement pedal hold");
+  single.applyEvent({0,EventType::sustain,0,0,0});
+  for(int i=0;i<12;++i)single.render(a);
+  check(single.activeVoices()==0,"replacement pedal release");
   // Stress bounded capacity and finite output.
   for(int i=0;i<1000;++i){const std::array e{MidiEvent{0,EventType::noteOn,i%16,i%128,127}};check(s.render(a,e),"stress render");for(float v:a)check(std::isfinite(v),"stress finite");}
   check(s.activeVoices()<=4,"bounded voices");
