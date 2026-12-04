@@ -33,7 +33,21 @@ struct ModernPatch {
 };
 class ModernVoice {
  Oscillator osc_;Envelope env_;StateVariableFilter filter_;Noise15 noise_;
- ModernPatch p_{};LinearRamp glide_,pitch_;
+ ModernPatch p_{};LinearRamp glide_,pitch_,cutoff_,q_,vibRate_,vibDepth_;
+ std::array<LinearRamp,5> filterMix_{};
+ double lastCutoff_=1000,lastQ_=.7071067811865476;
+ bool live_=false;
+ double cleanCutoff(double x)const noexcept{return std::clamp(finiteOr(x,1000),5.,.45*sr_);}
+ static double cleanQ(double x)noexcept{return std::clamp(finiteOr(x,.7071067811865476),.5,20.);}
+ static unsigned modeIndex(FilterMode m)noexcept{return std::min(4u,static_cast<unsigned>(m));}
+ double liveFilter(double x)noexcept{
+  const double fc=cutoff_.next(),q=q_.next();
+  if(fc!=lastCutoff_||q!=lastQ_){filter_.configure(fc,q);lastCutoff_=fc;lastQ_=q;}
+  const auto y=filter_.next(x);
+  const std::array<double,5> values{x,y.low,y.high,y.band,y.notch};
+  double sum=0;for(unsigned i=0;i<5;++i)sum+=values[i]*filterMix_[i].next();
+  return sum;
+ }
  double sr_=48000,phase_=0,lfo_=0,noisePhase_=0,noiseValue_=0,gain_=0;
 public:
  void prepare(double sr) noexcept {sr_=std::clamp(finiteOr(sr,48000),8000.,384000.);osc_.prepare(sr_);env_.prepare(sr_);filter_.prepare(sr_);}
@@ -44,13 +58,27 @@ public:
   const double g=std::clamp(finiteOr(p.glideSeconds,0),0.,2.);
   glide_.prepare(sr_,g,g>0&&previous>=0?previous:note);glide_.setTarget(note);
   pitch_.prepare(sr_,std::clamp(finiteOr(p.pitchSeconds,.08),0.,2.),std::clamp(finiteOr(p.pitchSemitones,0),-48.,48.));pitch_.setTarget(0);
+  live_=false;lastCutoff_=cleanCutoff(p.basic.cutoff);lastQ_=cleanQ(p.basic.resonanceQ);
+  cutoff_.prepare(sr_,.02,lastCutoff_);q_.prepare(sr_,.02,lastQ_);
+  vibRate_.prepare(sr_,.02,std::clamp(finiteOr(p.basic.vibratoHz,5),0.,30.));
+  vibDepth_.prepare(sr_,.02,std::clamp(finiteOr(p.basic.vibratoCents,0),0.,200.));
+  for(unsigned i=0;i<5;++i)filterMix_[i].prepare(sr_,.02,i==modeIndex(p.basic.filterMode)?1.:0.);
   phase_=lfo_=noisePhase_=0;noise_.reset(1);noiseValue_=noise_.next(p.shortNoise);
+ }
+ // Continuous controls only; waveform and envelope remain captured on note-on.
+ void updateLive(const Patch& p) noexcept {
+  live_=true;
+  cutoff_.setTarget(cleanCutoff(p.cutoff));q_.setTarget(cleanQ(p.resonanceQ));
+  vibRate_.setTarget(std::clamp(finiteOr(p.vibratoHz,5),0.,30.));
+  vibDepth_.setTarget(std::clamp(finiteOr(p.vibratoCents,0),0.,200.));
+  for(unsigned i=0;i<5;++i)filterMix_[i].setTarget(i==modeIndex(p.filterMode)?1.:0.);
  }
  void release() noexcept {env_.noteOff();}
  bool active()const noexcept{return env_.active();}
  double next(double bend) noexcept {
-  const double vibrato=std::clamp(finiteOr(p_.basic.vibratoCents,0),0.,200.)/100*std::sin(2*std::numbers::pi*lfo_);
-  lfo_+=std::clamp(finiteOr(p_.basic.vibratoHz,5),0.,30.)/sr_;if(lfo_>=1)lfo_-=1;
+  const double depth=live_?vibDepth_.next():std::clamp(finiteOr(p_.basic.vibratoCents,0),0.,200.);
+  const double vibrato=depth/100*std::sin(2*std::numbers::pi*lfo_);
+  lfo_+=(live_?vibRate_.next():std::clamp(finiteOr(p_.basic.vibratoHz,5),0.,30.))/sr_;if(lfo_>=1)lfo_-=1;
   const double hz=440*std::exp2((glide_.next()-69+pitch_.next()+bend+vibrato)/12);
   const double dt=std::clamp(hz/sr_,0.,.49);
   double y=0;
@@ -62,7 +90,7 @@ public:
    case ModernWave::custom:y=p_.custom.next(phase_,dt);phase_+=dt;if(phase_>=1)phase_-=1;break;
    case ModernWave::noise:noisePhase_+=std::clamp(finiteOr(p_.noiseHz,8000),1.,sr_)/sr_;if(noisePhase_>=1){noisePhase_-=1;noiseValue_=noise_.next(p_.shortNoise);}y=noiseValue_;break;
   }
-  return gain_*env_.next()*filter_.process(y,p_.basic.filterMode);
+  return gain_*env_.next()*(live_?liveFilter(y):filter_.process(y,p_.basic.filterMode));
  }
 };
 struct ModernPreset {const char* name;ModernWave wave;double duty,attack,decay,sustain,release,glide,pitch,pitchTime,noiseHz;bool shortNoise;};
