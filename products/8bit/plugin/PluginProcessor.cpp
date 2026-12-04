@@ -51,6 +51,11 @@ APVTS::ParameterLayout layout(){
 class Processor final : public juce::AudioProcessor {
  APVTS state{*this,nullptr,"IROHA8BIT_STATE_V1",layout()};
  std::array<std::atomic<float>*,paramCount> params{};
+ ParameterTransaction transactions_;
+ std::array<float,paramCount+32> snapshot_{};
+ void captureParameters() noexcept {
+  transactions_.capture(snapshot_,[&](std::size_t i){return i<paramCount?params[i]->load():waveParams[i-paramCount]->load();});
+ }
  std::array<Instrument,4> engines{};
  std::array<ModernPatch,modernPresets.size()> patches{};
  std::array<MidiEvent,4096> events{};
@@ -71,7 +76,7 @@ class Processor final : public juce::AudioProcessor {
   p.basic.vibratoHz=value(vibratoRate);p.basic.vibratoCents=value(vibratoDepth);p.shortNoise=value(shortNoise)>.5f;
   if(p.wave==ModernWave::custom){
    std::array<unsigned,32> current{};
-   for(unsigned i=0;i<32;++i)current[i]=static_cast<unsigned>(std::clamp(std::lround(finiteOr(waveParams[i]->load(std::memory_order_relaxed),0)),0l,15l));
+   for(unsigned i=0;i<32;++i)current[i]=static_cast<unsigned>(std::clamp(std::lround(finiteOr(snapshot_[paramCount+i],0)),0l,15l));
    if(!waveReady||current!=lastWave){
     editedWave={};
     for(unsigned i=0;i<32;++i)for(unsigned k=1;k<16;++k){
@@ -93,7 +98,7 @@ class Processor final : public juce::AudioProcessor {
  int active=-1,prevChip=-1,prevArp=-1,prevDiv=-1,prevOct=-1,prevOrder=-1;
  float prevGate=-1;
  bool prepared=false;
- float value(Param p)const noexcept{return params[p]->load(std::memory_order_relaxed);}
+ float value(Param p)const noexcept{return snapshot_[p];}
  int index(Param p,int max)const noexcept{return std::clamp(static_cast<int>(std::lround(finiteOr(value(p),0))),0,max);}
  HostPosition readHost(){
   HostPosition p;p.bpm=value(bpm);
@@ -109,6 +114,7 @@ class Processor final : public juce::AudioProcessor {
   return {value(arpEnabled)>.5f,tempo,value(gate),1u<<index(division,3),static_cast<unsigned>(index(octaves,2)+1),static_cast<ArpOrder>(index(order,2))};
  }
  void applyControls(unsigned frames){
+  captureParameters();
   int m=index(mode,3),mp=index(modernPreset,static_cast<int>(patches.size()-1)),cp=index(chipPreset,static_cast<int>(factoryChipPresets.size()-1));
   const int ae=index(arpEnabled,1),di=index(division,3),oc=index(octaves,2),od=index(order,2);const float ga=value(gate);
   const auto host=readHost();const auto settings=arp(host);
@@ -137,7 +143,7 @@ public:
    waveParams[i]=state.getRawParameterValue("wavePoint"+juce::String(i));
    for(unsigned k=1;k<16;++k){const double a=2*std::numbers::pi*k*i/32;waveBasis[i].cosine[k]=std::cos(a)/120;waveBasis[i].sine[k]=std::sin(a)/120;}
   }
-  setLatencySamples(Instrument::latencySamples);
+  captureParameters();setLatencySamples(Instrument::latencySamples);
  }
  const juce::String getName()const override{return "IROHA 8BIT";}
  bool acceptsMidi()const override{return true;}
@@ -185,12 +191,12 @@ public:
   peakRight.store(buffer.getMagnitude(1,0,n),std::memory_order_relaxed);
  }
  bool hasEditor()const override{return true;}
- juce::AudioProcessorEditor* createEditor()override{return new iroha::Editor(*this,state,auditionMask,peakLeft,peakRight);}
+ juce::AudioProcessorEditor* createEditor()override{return new iroha::Editor(*this,state,transactions_,auditionMask,peakLeft,peakRight);}
  void getStateInformation(juce::MemoryBlock& dest)override{if(auto xml=state.copyState().createXml())copyXmlToBinary(*xml,dest);}
  void setStateInformation(const void* data,int size)override{
   if(size<=0||size>1024*1024)return;
   if(auto xml=getXmlFromBinary(data,size))if(xml->hasTagName(state.state.getType())){
-   auto tree=juce::ValueTree::fromXml(*xml);if(tree.isValid()){state.replaceState(tree);resetRequested.store(true);}
+   auto tree=juce::ValueTree::fromXml(*xml);if(tree.isValid()){ParameterTransaction::Scope transaction(transactions_);state.replaceState(tree);resetRequested.store(true);}
   }
  }
 };
