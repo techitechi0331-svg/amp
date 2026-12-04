@@ -164,16 +164,20 @@ inline constexpr std::array<ModernPreset,96> modernPresets{{
  {"Game Over Tone",ModernWave::custom,0.5,0.069,0.44,0.74,0.37,0,-12,0.08,8000,false},
  {"Bonus Stage",ModernWave::custom,0.5,0.077,0.48,0.795,0.41,0,-7,0.08,8000,false}
 }};
-inline ModernPatch modernPatch(unsigned i) noexcept {
- const auto& v=modernPresets[std::min<std::size_t>(i,modernPresets.size()-1)];
- ModernPatch p;p.wave=v.wave;p.basic.duty=v.duty;p.basic.envelope={v.attack,v.decay,v.sustain,v.release};p.basic.voiceGain=.025*modernPresetGain(i);
- p.glideSeconds=v.glide;p.pitchSemitones=v.pitch;p.pitchSeconds=v.pitchTime;p.noiseHz=v.noiseHz;p.shortNoise=v.shortNoise;
- std::array<unsigned,32> a{};for(unsigned j=0;j<32;++j){
+inline std::array<unsigned,32> factoryWavePoints(unsigned i) noexcept {
+  std::array<unsigned,32> a{};for(unsigned j=0;j<32;++j){
   const double x=2*std::numbers::pi*j/32;
   const unsigned h=i<16?(i==14?5:3):2+(i%7);
   const double mix=i<16?2.:.7+.25*(i%8);
   const double third=i<16?0.:.45*std::cos((2+(i%5))*x+.35*(i%4));
   a[j]=static_cast<unsigned>(std::lround(std::clamp(7.5+5*std::sin(x)+mix*std::sin(h*x)+third,0.,15.)));
- }p.custom=Wave32::from(a);return p;
+ }
+ return a;
+}
+inline ModernPatch modernPatch(unsigned i) noexcept {
+ const auto& v=modernPresets[std::min<std::size_t>(i,modernPresets.size()-1)];
+ ModernPatch p;p.wave=v.wave;p.basic.duty=v.duty;p.basic.envelope={v.attack,v.decay,v.sustain,v.release};p.basic.voiceGain=.025*modernPresetGain(i);
+ p.glideSeconds=v.glide;p.pitchSemitones=v.pitch;p.pitchSeconds=v.pitchTime;p.noiseHz=v.noiseHz;p.shortNoise=v.shortNoise;
+ p.custom=Wave32::from(factoryWavePoints(i));return p;
 }
 }
