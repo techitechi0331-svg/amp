@@ -1,0 +1,43 @@
+#pragma once
+#include "ChipMidi.hpp"
+#include "ModernVoice.hpp"
+#include "Arpeggiator.hpp"
+namespace ise::chip {
+enum class InstrumentMode { modern,nesNtsc,nesPal,dmg };
+class Instrument {
+ using Modern=Synth<32,ModernVoice,ModernPatch>;
+ Modern modern_;ChipMidi chip_;Arpeggiator arp_;
+ InstrumentMode mode_=InstrumentMode::modern;
+ ModernPatch patch_=modernPatch(0);
+ std::array<float,32> delay_{};unsigned pos_=0;
+ LinearRamp gain_;double target_=1;
+public:
+ static constexpr unsigned latencySamples=32;
+ // Non realtime: resets playback; wrapper must not change mode from render thread.
+ void prepare(double sr,InstrumentMode mode,ArpSettings arp={},OutputProfile profile=OutputProfile::clean) noexcept {
+  sr=rate(sr);mode_=mode;delay_.fill(0);pos_=0;gain_.prepare(sr,.01,target_);
+  if(mode==InstrumentMode::modern){modern_.prepare(sr);modern_.setPatch(patch_);arp_.prepare(sr,arp);}
+  else chip_.prepare(sr,mode==InstrumentMode::dmg?Machine::dmg:mode==InstrumentMode::nesPal?Machine::nesPal:Machine::nesNtsc,profile);
+ }
+ bool selectPreset(unsigned index) noexcept {
+  if(mode_!=InstrumentMode::modern)return chip_.selectPreset(index);
+  if(index>=modernPresets.size())return false;
+  setModernPatch(modernPatch(index));return true;
+ }
+ // Audio-thread owned, or set before rendering; custom coefficients prepared outside render.
+ void setModernPatch(const ModernPatch& p) noexcept {patch_=p;modern_.setPatch(p);}
+ void setGain(double x) noexcept {target_=std::clamp(finiteOr(x,1),0.,2.);gain_.setTarget(target_);}
+ bool render(std::span<float> l,std::span<float> r,std::span<const MidiEvent> ev={}) noexcept {
+  if(l.size()!=r.size()||(!l.empty()&&l.data()==r.data()))return false;
+  std::size_t prev=0;for(const auto& e:ev){if(e.offset>=l.size()||e.offset<prev||!Modern::validEvent(e))return false;prev=e.offset;}
+  if(mode_!=InstrumentMode::modern){if(!chip_.render(l,r,ev))return false;for(std::size_t i=0;i<l.size();++i){const auto g=static_cast<float>(gain_.next());l[i]*=g;r[i]*=g;}return true;}
+  auto sink=[&](const MidiEvent& e){modern_.applyEvent(e);};
+  std::size_t j=0;for(std::size_t i=0;i<l.size();++i){
+   while(j<ev.size()&&ev[j].offset==i)arp_.input(ev[j++],sink);
+   arp_.tick(sink);const float v=delay_[pos_];delay_[pos_]=modern_.nextSample();pos_=(pos_+1)%delay_.size();
+   l[i]=r[i]=static_cast<float>(v*gain_.next());
+  }return true;
+ }
+ std::size_t activeModernVoices() const noexcept{return modern_.activeVoices();}
+};
+}
