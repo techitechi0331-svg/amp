@@ -9,8 +9,8 @@ namespace {
 using namespace ise;
 using namespace ise::chip;
 using APVTS=juce::AudioProcessorValueTreeState;
-enum Param { mode,modernPreset,chipPreset,gain,arpEnabled,bpm,sync,division,octaves,order,gate,editSound,waveShape,duty,attack,decay,sustain,release,glide,pitchEnv,pitchTime,noiseRate,paramCount };
-constexpr std::array<const char*,paramCount> ids{"mode","modernPreset","chipPreset","gain","arpEnabled","bpm","sync","division","octaves","order","gate","editSound","waveShape","duty","attack","decay","sustain","release","glide","pitchEnv","pitchTime","noiseRate"};
+enum Param { mode,modernPreset,chipPreset,gain,arpEnabled,bpm,sync,division,octaves,order,gate,editSound,waveShape,duty,attack,decay,sustain,release,glide,pitchEnv,pitchTime,noiseRate,filterMode,cutoff,resonance,vibratoRate,vibratoDepth,shortNoise,paramCount };
+constexpr std::array<const char*,paramCount> ids{"mode","modernPreset","chipPreset","gain","arpEnabled","bpm","sync","division","octaves","order","gate","editSound","waveShape","duty","attack","decay","sustain","release","glide","pitchEnv","pitchTime","noiseRate","filterMode","cutoff","resonance","vibratoRate","vibratoDepth","shortNoise"};
 APVTS::ParameterLayout layout(){
  APVTS::ParameterLayout p;
  auto choice=[&](Param i,const char* name,juce::StringArray choices,int def){p.add(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID{ids[i],1},name,choices,def));};
@@ -35,6 +35,12 @@ APVTS::ParameterLayout layout(){
  number(pitchEnv,"Pitch envelope (st)",-48,48,.1f,0);
  number(pitchTime,"Pitch time (s)",0,2,.001f,.08f);
  number(noiseRate,"Noise rate (Hz)",100,22000,1,8000);
+ choice(filterMode,"Filter",{"Off","Low pass","High pass","Band pass","Notch"},0);
+ p.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{ids[cutoff],1},"Cutoff (Hz)",juce::NormalisableRange<float>{20,20000,1,.3f},1000));
+ number(resonance,"Resonance (Q)",.5f,10,.001f,.707f);
+ number(vibratoRate,"Vibrato rate (Hz)",0,30,.01f,5);
+ number(vibratoDepth,"Vibrato depth (cent)",0,200,.1f,0);
+ flag(shortNoise,"Short noise",false);
  for(unsigned i=0;i<32;++i){auto id="wavePoint"+juce::String(i);
   int initial=static_cast<int>(std::lround(7.5+7*std::sin(2*std::numbers::pi*i/32)));
   p.add(std::make_unique<juce::AudioParameterInt>(juce::ParameterID{id,1},"Wave point "+juce::String(i+1),0,15,initial));}
@@ -58,6 +64,9 @@ class Processor final : public juce::AudioProcessor {
   p.wave=static_cast<ModernWave>(index(waveShape,5));p.basic.duty=value(duty);
   p.basic.envelope={value(attack),value(decay),value(sustain),value(release)};
   p.glideSeconds=value(glide);p.pitchSemitones=value(pitchEnv);p.pitchSeconds=value(pitchTime);p.noiseHz=value(noiseRate);
+  p.basic.filterMode=static_cast<FilterMode>(index(filterMode,4));
+  p.basic.cutoff=value(cutoff);p.basic.resonanceQ=value(resonance);
+  p.basic.vibratoHz=value(vibratoRate);p.basic.vibratoCents=value(vibratoDepth);p.shortNoise=value(shortNoise)>.5f;
   if(p.wave==ModernWave::custom){
    std::array<unsigned,32> current{};
    for(unsigned i=0;i<32;++i)current[i]=static_cast<unsigned>(std::clamp(std::lround(finiteOr(waveParams[i]->load(std::memory_order_relaxed),0)),0l,15l));
