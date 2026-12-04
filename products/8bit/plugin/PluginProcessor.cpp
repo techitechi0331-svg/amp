@@ -1,6 +1,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "Instrument.hpp"
+#include "Preview.hpp"
 #include "Editor.hpp"
 #include <atomic>
 #include <memory>
@@ -85,7 +86,7 @@ class Processor final : public juce::AudioProcessor {
  std::atomic<bool> resetRequested{false};
  std::atomic<unsigned> auditionMask{0};
  std::atomic<float> peakLeft{0},peakRight{0};
- unsigned auditionSent=0;
+ std::unique_ptr<Preview> preview_=std::make_unique<Preview>();
  double sampleRate=48000;
  int active=-1,prevChip=-1,prevArp=-1,prevDiv=-1,prevOct=-1,prevOrder=-1;
  float prevGate=-1;
@@ -105,13 +106,15 @@ class Processor final : public juce::AudioProcessor {
   const bool changed=m!=active||force||(m==0&&(ae!=prevArp||di!=prevDiv||oc!=prevOct||od!=prevOrder||ga!=prevGate));
   auto& engine=engines[static_cast<unsigned>(m)];
   if(changed){
-   engine.setGain(0);engine.resetPlayback(settings);active=m;auditionSent=0;
+   engine.setGain(0);engine.resetPlayback(settings);active=m;
    if(m!=0)engine.selectPreset(static_cast<unsigned>(cp));
   }else if(m!=0&&cp!=prevChip)engine.selectPreset(static_cast<unsigned>(cp));
+  const auto p=m==0?soundPatch(mp):ModernPatch{};
   if(m==0){
-   const auto p=soundPatch(mp);engine.setModernPatch(p);
+   engine.setModernPatch(p);
    if(value(editSound)>.5f)engine.updateModernLive(p.basic);
   }
+  preview_->configure(static_cast<unsigned>(m),static_cast<unsigned>(cp),p,value(editSound)>.5f,value(gain),force);
   engine.setTempo(settings.bpm);engine.setGain(value(gain));
   prevChip=cp;prevArp=ae;prevDiv=di;prevOct=oc;prevOrder=od;prevGate=ga;
  }
@@ -139,7 +142,7 @@ public:
  void prepareToPlay(double sr,int)override{
   sampleRate=sr;
   for(unsigned i=0;i<engines.size();++i)engines[i].prepare(sr,static_cast<InstrumentMode>(i),{},i==3?OutputProfile::dmgApprox:i?OutputProfile::nesFrontLoader:OutputProfile::clean);
-  active=-1;auditionSent=0;peakLeft.store(0);peakRight.store(0);prepared=true;setLatencySamples(Instrument::latencySamples);
+  preview_->prepare(sr);active=-1;peakLeft.store(0);peakRight.store(0);prepared=true;setLatencySamples(Instrument::latencySamples);
  }
  void releaseResources()override{prepared=false;}
  void reset()override{resetRequested.store(true);}
@@ -149,13 +152,6 @@ public:
   if(!prepared||buffer.getNumChannels()<2||n<=0){midi.clear();peakLeft.store(0);peakRight.store(0);return;}
   applyControls();
   std::size_t used=0;bool overflow=false;
-  const unsigned wanted=auditionMask.load(std::memory_order_relaxed)&0x1fffu;
-  const int previewChannel=active==0?15:0;
-  for(unsigned k=0;k<13;++k)if((auditionSent&(1u<<k))&&!(wanted&(1u<<k)))
-   events[used++]={0,EventType::noteOff,previewChannel,60+static_cast<int>(k),0};
-  for(unsigned k=0;k<13;++k)if((wanted&(1u<<k))&&!(auditionSent&(1u<<k)))
-   events[used++]={0,EventType::noteOn,previewChannel,60+static_cast<int>(k),100};
-  auditionSent=wanted;
   for(const auto meta:midi){
    if(meta.numBytes<2||meta.samplePosition<0||meta.samplePosition>=n)continue;
    const auto* d=meta.data;const unsigned kind=d[0]&0xf0;
@@ -171,6 +167,8 @@ public:
   if(overflow){resetRequested.store(true);peakLeft.store(0);peakRight.store(0);return;}
   if(!engine.render({buffer.getWritePointer(0),static_cast<std::size_t>(n)},{buffer.getWritePointer(1),static_cast<std::size_t>(n)},{events.data(),used})){
    buffer.clear();resetRequested.store(true);
+  }else{
+   preview_->mix({buffer.getWritePointer(0),static_cast<std::size_t>(n)},{buffer.getWritePointer(1),static_cast<std::size_t>(n)},auditionMask.load(std::memory_order_relaxed));
   }
   peakLeft.store(buffer.getMagnitude(0,0,n),std::memory_order_relaxed);
   peakRight.store(buffer.getMagnitude(1,0,n),std::memory_order_relaxed);
