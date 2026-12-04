@@ -27,6 +27,7 @@ public:
   if(mode_==InstrumentMode::modern){modern_.reset();arp_.prepare(sr_,arp);}
   else chip_.resetPlayback();
  }
+ void setHostGrid(bool enabled,double ppq) noexcept {if(mode_==InstrumentMode::modern)arp_.setHostGrid(enabled,ppq);}
  void setTempo(double bpm) noexcept {if(mode_==InstrumentMode::modern)arp_.setTempo(bpm);}
  bool selectPreset(unsigned index) noexcept {
   if(mode_!=InstrumentMode::modern){if(!chip_.selectPreset(index))return false;chipPreset_=index;const auto trim=chipPresetGain(static_cast<unsigned>(mode_)-1,index);if(started_)chipTrim_.setTarget(trim);else chipTrim_.reset(trim);return true;}
