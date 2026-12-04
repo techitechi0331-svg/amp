@@ -6,10 +6,14 @@
 #include <atomic>
 #include <cstdlib>
 #include "ModernVoice.hpp"
+#include "ParameterSnapshot.hpp"
+#include <charconv>
+#include <string>
 namespace iroha {
 class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
  using State=juce::AudioProcessorValueTreeState;
  State& state_;
+ ise::ParameterTransaction& transactions_;
  std::atomic<unsigned>& audition_;
  std::atomic<float>& peakL_;std::atomic<float>& peakR_;
  std::array<juce::TextButton,13> keys_;
@@ -19,7 +23,11 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
  int messageTicks_=0;
  void message(const juce::String& s){status_.setText(s,juce::dontSendNotification);messageTicks_=48;}
  void savePreset(const juce::File& file){
-  juce::XmlElement xml("IROHA8BIT_PRESET_V1");
+  juce::XmlElement xml("IROHA8BIT_PRESET_V2");
+  for(const auto* id:{"modernPreset","chipPreset"}){
+   if(auto* p=dynamic_cast<juce::AudioParameterChoice*>(state_.getParameter(id)))
+    xml.setAttribute(juce::String(id)+"Name",p->getCurrentChoiceName());
+  }
   for(auto* raw:getAudioProcessor()->getParameters()){
    if(auto* p=dynamic_cast<juce::RangedAudioParameter*>(raw))
     xml.setAttribute(p->paramID,static_cast<double>(p->convertFrom0to1(p->getValue())));
@@ -29,17 +37,26 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
  void loadPreset(const juce::File& file){
   if(!file.existsAsFile()||file.getSize()>65536){message("Invalid preset file");return;}
   auto xml=juce::parseXML(file);
-  if(!xml||!xml->hasTagName("IROHA8BIT_PRESET_V1")){message("Unsupported preset format");return;}
+  if(!xml||(!xml->hasTagName("IROHA8BIT_PRESET_V1")&&!xml->hasTagName("IROHA8BIT_PRESET_V2"))){message("Unsupported preset format");return;}
   std::vector<std::pair<juce::RangedAudioParameter*,float>> values;
   for(auto* raw:getAudioProcessor()->getParameters()){
    if(auto* p=dynamic_cast<juce::RangedAudioParameter*>(raw)){
     if(!xml->hasAttribute(p->paramID)){message("Preset parameter missing");return;}
-    const auto s=xml->getStringAttribute(p->paramID);const char* start=s.toRawUTF8();char* end=nullptr;
-    const double v=std::strtod(start,&end);const auto range=p->getNormalisableRange();
-    if(end==start||*end||!std::isfinite(v)||v<range.start-1e-6||v>range.end+1e-6){message("Invalid preset value");return;}
+    const auto s=xml->getStringAttribute(p->paramID).toStdString();
+    double v=0;const auto result=std::from_chars(s.data(),s.data()+s.size(),v);
+    const auto range=p->getNormalisableRange();
+    if(result.ec!=std::errc{}||result.ptr!=s.data()+s.size()||!std::isfinite(v)){message("Invalid preset value");return;}
+    if(xml->hasTagName("IROHA8BIT_PRESET_V2")&&(p->paramID=="modernPreset"||p->paramID=="chipPreset")){
+     auto* choice=dynamic_cast<juce::AudioParameterChoice*>(p);
+     const int found=choice?choice->choices.indexOf(xml->getStringAttribute(p->paramID+"Name")):-1;
+     if(found<0){message("Factory preset unavailable");return;}
+     v=found;
+    }
+    if(v<range.start-1e-6||v>range.end+1e-6){message("Invalid preset value");return;}
     values.emplace_back(p,p->convertTo0to1(static_cast<float>(v)));
    }
   }
+  ise::ParameterTransaction::Scope transaction(transactions_);
   for(auto [p,v]:values){p->beginChangeGesture();p->setValueNotifyingHost(v);p->endChangeGesture();}
   message("Preset loaded");
  }
@@ -75,6 +92,7 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
  }
  void loadPoints(const std::array<unsigned,32>& data){for(unsigned i=0;i<data.size();++i)setParam("wavePoint"+juce::String(i),static_cast<float>(data[i]));}
  void stepPreset(int delta){
+  ise::ParameterTransaction::Scope transaction(transactions_);
   const bool modern=state_.getRawParameterValue("mode")->load()<.5f;
   const char* id=modern?"modernPreset":"chipPreset";
   if(auto* p=dynamic_cast<juce::AudioParameterChoice*>(state_.getParameter(id))){
@@ -82,6 +100,7 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
   }
  }
  void copyPreset(){
+  ise::ParameterTransaction::Scope transaction(transactions_);
   using namespace ise::chip;
   const auto i=static_cast<unsigned>(std::clamp(static_cast<int>(state_.getRawParameterValue("modernPreset")->load()),0,static_cast<int>(modernPresets.size()-1)));
   const auto p=modernPatch(i);
@@ -96,6 +115,7 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
   loadPoints(factoryWavePoints(i));setParam("editSound",1);
  }
  void waveTemplate(unsigned type){
+  ise::ParameterTransaction::Scope transaction(transactions_);
   std::array<unsigned,32> data{};
   for(unsigned i=0;i<data.size();++i){
    const double t=i/32.;
@@ -165,8 +185,8 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
   status_.setText(modern?(edit?"EDIT MODE | Filter / vibrato live; other controls on new notes":"PRESET MODE | Enable Edit Sound to customise"):"CHIP MODE | MIDI CH 1/2 pulse, 3 wave, 4/10 noise",juce::dontSendNotification);
  }
 public:
- Editor(juce::AudioProcessor& proc,State& state,std::atomic<unsigned>& audition,std::atomic<float>& left,std::atomic<float>& right)
-  :AudioProcessorEditor(proc),state_(state),audition_(audition),peakL_(left),peakR_(right){
+ Editor(juce::AudioProcessor& proc,State& state,ise::ParameterTransaction& transactions,std::atomic<unsigned>& audition,std::atomic<float>& left,std::atomic<float>& right)
+  :AudioProcessorEditor(proc),state_(state),transactions_(transactions),audition_(audition),peakL_(left),peakR_(right){
   choice(0,"mode","ENGINE");choice(1,"modernPreset","MODERN PRESET");choice(2,"chipPreset","CHIP PRESET");
   choice(3,"waveShape","WAVE");choice(4,"division","ARP RATE");choice(5,"order","ARP ORDER");choice(6,"octaves","ARP OCTAVES");choice(7,"filterMode","FILTER");
   knob(0,"gain","VOLUME");knob(1,"duty","DUTY");knob(2,"attack","ATTACK");knob(3,"decay","DECAY");
