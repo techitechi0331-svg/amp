@@ -16,6 +16,10 @@ class Oscillator {
   if(t>1-dt){ t=(t-1)/dt; return t*t+t+t+1; }
   return 0;
  }
+ static double blamp(double t,double dt) noexcept {
+  const double x=std::max(0.0,1-std::min(t,1-t)/dt);
+  return dt*x*x*x/3;
+ }
 public:
  void prepare(double sr) noexcept { sr_=std::clamp(finiteOr(sr,48000),8000.0,384000.0); phase_=0; }
  void reset(double p=0) noexcept { p=finiteOr(p,0); phase_=p-std::floor(p); }
@@ -27,7 +31,7 @@ public:
   double y=0;
   switch(w){
    case Wave::sine: y=std::sin(2*std::numbers::pi*p); break;
-   case Wave::triangle: y=1-4*std::abs(p-.5); break;
+   case Wave::triangle: y=1-4*std::abs(p-.5); if(q==Quality::clean){const double t=p<.5?p+.5:p-.5; y+=4*(blamp(p,dt)-blamp(t,dt));} break;
    case Wave::saw: y=2*p-1; if(q==Quality::clean) y-=blep(p,dt); break;
    case Wave::pulse: {
     y=p<duty?1:-1;
