@@ -40,16 +40,16 @@ public:
   return gain_*envelope_.next()*filter_.process(oscillator_.next(hz_*std::exp2((bendSemitones+cents/100)/12),patch_.wave,patch_.quality,patch_.duty),patch_.filterMode);
  }
 };
-template<std::size_t N=32,class Renderer=BasicVoice>
+template<std::size_t N=32,class Renderer=BasicVoice,class PatchType=Patch>
 class Synth {
  static_assert(N>0 && N<=128);
  struct Voice { Renderer dsp{}; int channel=-1,note=-1; bool held=false,deferred=false; std::uint64_t age=0; };
  struct Tail { Renderer dsp{}; double bend=0; unsigned remaining=0; };
- struct Channel { bool pedal=false; double bend=0,target=0; };
+ struct Channel { bool pedal=false; double bend=0,target=0; int lastNote=-1; };
  std::array<Voice,N> voices_{};
  std::array<Tail,N*2> tails_{};
  std::array<Channel,16> channels_{};
- Patch patch_{};
+ PatchType patch_{};
  double sr_=48000, bendRange_=2, bendAlpha_=1;
  LinearRamp masterGain_; double masterTarget_=1;
  unsigned fadeSamples_=240;
@@ -78,7 +78,9 @@ class Synth {
    if(!v)for(auto& x:voices_)if(!v||x.age<v->age)v=&x;
    fade(*v);++steals_;
   }
-  v->channel=ch;v->note=note;v->held=true;v->deferred=false;v->age=++serial_;v->dsp.start(note,velocity,patch_);
+  v->channel=ch;v->note=note;v->held=true;v->deferred=false;v->age=++serial_;if constexpr(requires(Renderer& r,const PatchType& p){r.start(0,0,p,0);}) v->dsp.start(note,velocity,patch_,channels_[ch].lastNote);
+  else v->dsp.start(note,velocity,patch_);
+  channels_[ch].lastNote=note;
  }
  void event(const MidiEvent& e) noexcept {
   auto& c=channels_[e.channel];
@@ -116,32 +118,36 @@ public:
   masterGain_.reset(masterTarget_);tailChannels_.fill(-1);channels_.fill(Channel{});serial_=steals_=tailDrops_=0;
  }
  // Call on the audio thread, or before rendering. Patch is captured per new voice.
- void setPatch(const Patch& p) noexcept { patch_=p; }
+ void setPatch(const PatchType& p) noexcept { patch_=p; }
  void setMasterGain(double gain) noexcept {masterTarget_=std::clamp(finiteOr(gain,masterTarget_),0.0,2.0);masterGain_.setTarget(masterTarget_);}
  void setBendRange(double semitones) noexcept { bendRange_=std::clamp(finiteOr(semitones,2),0.0,48.0); }
  std::size_t activeVoices() const noexcept { std::size_t n=0;for(const auto& v:voices_)n+=v.dsp.active();return n; }
  std::uint64_t steals() const noexcept {return steals_;}
  std::uint64_t tailDrops() const noexcept {return tailDrops_;}
+ static bool validEvent(const MidiEvent& e) noexcept {
+  return e.channel>=0&&e.channel<16&&e.note>=0&&e.note<=127&&e.value>=0&&
+   e.value<=(e.type==EventType::pitchBend?16383:127)&&
+   static_cast<unsigned>(e.type)<=static_cast<unsigned>(EventType::allSoundOff);
+ }
+ bool applyEvent(const MidiEvent& e) noexcept {if(!validEvent(e))return false;event(e);return true;}
+ float nextSample() noexcept {
+  for(auto& c:channels_)c.bend+=(c.target-c.bend)*bendAlpha_;
+  double y=0;
+  for(auto& v:voices_)if(v.dsp.active())y+=v.dsp.next(channels_[v.channel].bend);
+  for(auto& t:tails_)if(t.remaining){y+=t.dsp.next(t.bend)*static_cast<double>(t.remaining)/fadeSamples_;--t.remaining;}
+  return static_cast<float>(y*masterGain_.next());
+ }
  // Sorted events, stable same-offset ordering. Reject entire invalid block before state changes.
  bool render(std::span<float> out,std::span<const MidiEvent> events={}) noexcept {
   std::size_t prev=0;
   for(const auto& e:events){
-   if(e.offset>=out.size()||e.offset<prev||e.channel<0||e.channel>15||e.note<0||e.note>127||
-      e.value<0||e.value>(e.type==EventType::pitchBend?16383:127)||
-      static_cast<unsigned>(e.type)>static_cast<unsigned>(EventType::allSoundOff))return false;
+   if(e.offset>=out.size()||e.offset<prev||!validEvent(e))return false;
    prev=e.offset;
   }
   std::size_t index=0;
   for(std::size_t i=0;i<out.size();++i){
    while(index<events.size()&&events[index].offset==i)event(events[index++]);
-   for(auto& c:channels_)c.bend+=(c.target-c.bend)*bendAlpha_;
-   double y=0;
-   for(auto& v:voices_)if(v.dsp.active())y+=v.dsp.next(channels_[v.channel].bend);
-   for(auto& t:tails_)if(t.remaining){
-    y+=t.dsp.next(t.bend)*static_cast<double>(t.remaining)/fadeSamples_;
-    --t.remaining;
-   }
-   out[i]=static_cast<float>(y*masterGain_.next()); // headroom is product policy; no hidden limiter
+   out[i]=nextSample(); // headroom is product policy; no hidden limiter
   }
   return true;
  }
