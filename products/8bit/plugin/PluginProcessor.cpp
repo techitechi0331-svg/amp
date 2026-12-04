@@ -54,6 +54,7 @@ class Processor final : public juce::AudioProcessor {
  ModernPatch soundPatch(int preset){
   auto p=patches[static_cast<unsigned>(preset)];
   if(value(editSound)<.5f)return p;
+  p.basic.voiceGain=.025; // manual sound is not a calibrated factory preset
   p.wave=static_cast<ModernWave>(index(waveShape,5));p.basic.duty=value(duty);
   p.basic.envelope={value(attack),value(decay),value(sustain),value(release)};
   p.glideSeconds=value(glide);p.pitchSemitones=value(pitchEnv);p.pitchSeconds=value(pitchTime);p.noiseHz=value(noiseRate);
