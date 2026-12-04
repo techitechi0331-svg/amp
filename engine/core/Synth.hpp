@@ -1,5 +1,5 @@
 #pragma once
-#include "Dsp.hpp"
+#include "Signal.hpp"
 #include <array>
 #include <span>
 #include <cstddef>
@@ -15,16 +15,17 @@ struct MidiEvent {
 struct Patch {
  Wave wave=Wave::pulse; Quality quality=Quality::clean; double duty=.5;
  AdsrSettings envelope{}; double voiceGain=.12; double vibratoHz=5, vibratoCents=0;
+ FilterMode filterMode=FilterMode::bypass; double cutoff=1000, resonanceQ=.7071067811865476;
 };
 // Voice renderer policy: a product may replace this type without changing the MIDI allocator.
 class BasicVoice {
- Oscillator oscillator_; Envelope envelope_; double sr_=48000, hz_=440, gain_=0, lfo_=0;
+ Oscillator oscillator_; Envelope envelope_; StateVariableFilter filter_; double sr_=48000, hz_=440, gain_=0, lfo_=0;
  Patch patch_{};
 public:
- void prepare(double sr) noexcept { sr_=sr; oscillator_.prepare(sr); envelope_.prepare(sr); }
+ void prepare(double sr) noexcept { sr_=sr; oscillator_.prepare(sr); envelope_.prepare(sr); filter_.prepare(sr); }
  void start(int note,int velocity,const Patch& p) noexcept {
   patch_=p; hz_=midiHz(note); gain_=std::clamp(velocity,0,127)/127.0*std::clamp(finiteOr(p.voiceGain,.12),0.0,1.0);
-  oscillator_.reset(); envelope_.reset();
+  oscillator_.reset(); envelope_.reset(); filter_.reset(); filter_.configure(p.cutoff,p.resonanceQ);
   auto env=p.envelope;
   // A short minimum attack/release prevents hard discontinuities in modern mode.
   env.attack=std::max(.001,finiteOr(env.attack,.005));
@@ -36,7 +37,7 @@ public:
  double next(double bendSemitones) noexcept {
   const double cents=std::clamp(finiteOr(patch_.vibratoCents,0),0.0,200.0)*std::sin(2*std::numbers::pi*lfo_);
   lfo_+=std::clamp(finiteOr(patch_.vibratoHz,5),0.0,30.0)/sr_; if(lfo_>=1)lfo_-=1;
-  return gain_*envelope_.next()*oscillator_.next(hz_*std::exp2((bendSemitones+cents/100)/12),patch_.wave,patch_.quality,patch_.duty);
+  return gain_*envelope_.next()*filter_.process(oscillator_.next(hz_*std::exp2((bendSemitones+cents/100)/12),patch_.wave,patch_.quality,patch_.duty),patch_.filterMode);
  }
 };
 template<std::size_t N=32,class Renderer=BasicVoice>
@@ -50,6 +51,7 @@ class Synth {
  std::array<Channel,16> channels_{};
  Patch patch_{};
  double sr_=48000, bendRange_=2, bendAlpha_=1;
+ LinearRamp masterGain_; double masterTarget_=1;
  unsigned fadeSamples_=240;
  std::uint64_t serial_=0, steals_=0, tailDrops_=0;
  void fade(Voice& v) noexcept {
@@ -101,18 +103,21 @@ class Synth {
  }
  std::array<int,N*2> tailChannels_{};
 public:
+ Synth() noexcept {prepare(48000);}
  void prepare(double sr) noexcept {
   sr_=std::clamp(finiteOr(sr,48000),8000.0,384000.0);
   bendAlpha_=1-std::exp(-1/(.005*sr_));fadeSamples_=static_cast<unsigned>(std::max(1.0,std::round(.005*sr_)));
+  masterGain_.prepare(sr_,.01,masterTarget_);
   reset();
  }
  void reset() noexcept {
   for(auto& v:voices_){v=Voice{};v.dsp.prepare(sr_);}
   for(auto& t:tails_)t=Tail{};
-  tailChannels_.fill(-1);channels_.fill(Channel{});serial_=steals_=tailDrops_=0;
+  masterGain_.reset(masterTarget_);tailChannels_.fill(-1);channels_.fill(Channel{});serial_=steals_=tailDrops_=0;
  }
  // Call on the audio thread, or before rendering. Patch is captured per new voice.
  void setPatch(const Patch& p) noexcept { patch_=p; }
+ void setMasterGain(double gain) noexcept {masterTarget_=std::clamp(finiteOr(gain,masterTarget_),0.0,2.0);masterGain_.setTarget(masterTarget_);}
  void setBendRange(double semitones) noexcept { bendRange_=std::clamp(finiteOr(semitones,2),0.0,48.0); }
  std::size_t activeVoices() const noexcept { std::size_t n=0;for(const auto& v:voices_)n+=v.dsp.active();return n; }
  std::uint64_t steals() const noexcept {return steals_;}
@@ -136,7 +141,7 @@ public:
     y+=t.dsp.next(t.bend)*static_cast<double>(t.remaining)/fadeSamples_;
     --t.remaining;
    }
-   out[i]=static_cast<float>(y); // headroom is product policy; no hidden limiter
+   out[i]=static_cast<float>(y*masterGain_.next()); // headroom is product policy; no hidden limiter
   }
   return true;
  }
