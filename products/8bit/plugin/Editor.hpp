@@ -3,6 +3,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <array>
 #include <memory>
+#include "ModernVoice.hpp"
 namespace iroha {
 class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
  using State=juce::AudioProcessorValueTreeState;
@@ -11,12 +12,55 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
  struct Choice {juce::Label label;juce::ComboBox control;std::unique_ptr<State::ComboBoxAttachment> attachment;};
  struct Knob {juce::Label label;juce::Slider control;std::unique_ptr<State::SliderAttachment> attachment;};
  struct Toggle {juce::ToggleButton control;std::unique_ptr<State::ButtonAttachment> attachment;};
- std::array<Choice,6> choices_;
- std::array<Knob,12> knobs_;
- std::array<Toggle,3> toggles_;
+ std::array<Choice,8> choices_;
+ std::array<Knob,16> knobs_;
+ std::array<Toggle,4> toggles_;
  std::array<juce::Slider,32> points_;
  std::array<std::unique_ptr<State::SliderAttachment>,32> pointAttachments_;
  juce::Label status_;
+ juce::TextButton prev_{"<"},next_{">"},copy_{"Edit selected preset"},sine_{"Sine"},pulse_{"Pulse"},tri_{"Triangle"};
+ void setParam(const juce::String& id,float v){
+  if(auto* p=state_.getParameter(id)){
+   const float norm=p->convertTo0to1(v);
+   if(std::abs(p->getValue()-norm)<1e-7f)return;
+   p->beginChangeGesture();p->setValueNotifyingHost(norm);p->endChangeGesture();
+  }
+ }
+ void loadPoints(const std::array<unsigned,32>& data){for(unsigned i=0;i<data.size();++i)setParam("wavePoint"+juce::String(i),static_cast<float>(data[i]));}
+ void stepPreset(int delta){
+  const bool modern=state_.getRawParameterValue("mode")->load()<.5f;
+  const char* id=modern?"modernPreset":"chipPreset";
+  if(auto* p=dynamic_cast<juce::AudioParameterChoice*>(state_.getParameter(id))){
+   const int n=p->choices.size();if(n>0){setParam(id,static_cast<float>((p->getIndex()+delta+n)%n));if(modern)setParam("editSound",0);}
+  }
+ }
+ void copyPreset(){
+  using namespace ise::chip;
+  const auto i=static_cast<unsigned>(std::clamp(static_cast<int>(state_.getRawParameterValue("modernPreset")->load()),0,static_cast<int>(modernPresets.size()-1)));
+  const auto p=modernPatch(i);
+  setParam("waveShape",static_cast<float>(p.wave));setParam("duty",static_cast<float>(p.basic.duty));
+  setParam("attack",static_cast<float>(p.basic.envelope.attack));setParam("decay",static_cast<float>(p.basic.envelope.decay));
+  setParam("sustain",static_cast<float>(p.basic.envelope.sustain));setParam("release",static_cast<float>(p.basic.envelope.release));
+  setParam("glide",static_cast<float>(p.glideSeconds));setParam("pitchEnv",static_cast<float>(p.pitchSemitones));
+  setParam("pitchTime",static_cast<float>(p.pitchSeconds));setParam("noiseRate",static_cast<float>(p.noiseHz));
+  setParam("filterMode",static_cast<float>(p.basic.filterMode));setParam("cutoff",static_cast<float>(p.basic.cutoff));
+  setParam("resonance",static_cast<float>(p.basic.resonanceQ));setParam("vibratoRate",static_cast<float>(p.basic.vibratoHz));
+  setParam("vibratoDepth",static_cast<float>(p.basic.vibratoCents));setParam("shortNoise",p.shortNoise?1.f:0.f);
+  loadPoints(factoryWavePoints(i));setParam("editSound",1);
+ }
+ void waveTemplate(unsigned type){
+  std::array<unsigned,32> data{};
+  for(unsigned i=0;i<data.size();++i){
+   const double t=i/32.;
+   const double y=type==0?std::sin(2*std::numbers::pi*t):type==1?(i<16?1.:-1.):1-4*std::abs(t-.5);
+   data[i]=static_cast<unsigned>(std::lround(7.5*(1+y)));
+  }loadPoints(data);
+ }
+ void styleButton(juce::TextButton& b){
+  b.setColour(juce::TextButton::buttonColourId,juce::Colour(blue));
+  b.setColour(juce::TextButton::buttonOnColourId,juce::Colour(pink));
+  b.setColour(juce::TextButton::textColourOffId,textColour());addAndMakeVisible(b);
+ }
  juce::Colour textColour()const{return juce::Colour(ink);}
  void label(juce::Label& l,const char* name){
   l.setText(name,juce::dontSendNotification);l.setJustificationType(juce::Justification::centred);
@@ -24,7 +68,13 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
  }
  void choice(unsigned i,const char* id,const char* name){
   auto& c=choices_[i];label(c.label,name);auto* p=dynamic_cast<juce::AudioParameterChoice*>(state_.getParameter(id));
-  if(p)for(int n=0;n<p->choices.size();++n)c.control.addItem(p->choices[n],n+1);
+  if(p)for(int n=0;n<p->choices.size();++n){
+   if(i==1){
+    static constexpr const char* groups[]{"Original bank","Leads","Bass","Plucks","Pads","Keys","SFX","Drums","Textures"};
+    if(n==0)c.control.addSectionHeading(groups[0]);
+    else if(n>=16&&(n-16)%10==0&&(n-16)/10<8)c.control.addSectionHeading(groups[1+(n-16)/10]);
+   }c.control.addItem(p->choices[n],n+1);
+  }
   c.control.setColour(juce::ComboBox::backgroundColourId,juce::Colours::white);
   c.control.setColour(juce::ComboBox::textColourId,textColour());
   c.control.setColour(juce::ComboBox::arrowColourId,textColour());
@@ -57,39 +107,48 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
   knobs_[10].control.setEnabled(modern);knobs_[11].control.setEnabled(modern);
   const bool custom=edit&&state_.getRawParameterValue("waveShape")->load()>3.5f&&state_.getRawParameterValue("waveShape")->load()<4.5f;
   for(auto& p:points_)p.setEnabled(custom);
+  choices_[6].control.setEnabled(modern);choices_[7].control.setEnabled(edit);
+  for(unsigned i=12;i<16;++i)knobs_[i].control.setEnabled(edit);
+  toggles_[3].control.setEnabled(edit);
+  copy_.setEnabled(modern);sine_.setEnabled(custom);pulse_.setEnabled(custom);tri_.setEnabled(custom);
   status_.setText(modern?(edit?"EDIT MODE | Settings apply to new notes":"PRESET MODE | Enable Edit Sound to customise"):"CHIP MODE | MIDI CH 1/2 pulse, 3 wave, 4/10 noise",juce::dontSendNotification);
  }
 public:
  Editor(juce::AudioProcessor& proc,State& state):AudioProcessorEditor(proc),state_(state){
   choice(0,"mode","ENGINE");choice(1,"modernPreset","MODERN PRESET");choice(2,"chipPreset","CHIP PRESET");
-  choice(3,"waveShape","WAVE");choice(4,"division","ARP RATE");choice(5,"order","ARP ORDER");
+  choice(3,"waveShape","WAVE");choice(4,"division","ARP RATE");choice(5,"order","ARP ORDER");choice(6,"octaves","ARP OCTAVES");choice(7,"filterMode","FILTER");
   knob(0,"gain","VOLUME");knob(1,"duty","DUTY");knob(2,"attack","ATTACK");knob(3,"decay","DECAY");
   knob(4,"sustain","SUSTAIN");knob(5,"release","RELEASE");knob(6,"glide","GLIDE");
   knob(7,"pitchEnv","PITCH ENV");knob(8,"pitchTime","PITCH TIME");knob(9,"noiseRate","NOISE RATE");
-  knob(10,"bpm","BPM");knob(11,"gate","ARP GATE");
-  toggle(0,"editSound","Edit Sound");toggle(1,"arpEnabled","Arpeggiator");toggle(2,"sync","Follow host BPM");
+  knob(10,"bpm","BPM");knob(11,"gate","ARP GATE");knob(12,"cutoff","CUTOFF");knob(13,"resonance","RES Q");knob(14,"vibratoRate","VIB RATE");knob(15,"vibratoDepth","VIB DEPTH");
+  toggle(0,"editSound","Edit Sound");toggle(1,"arpEnabled","Arpeggiator");toggle(2,"sync","Follow host BPM");toggle(3,"shortNoise","Short noise");
+  for(auto* b:{&prev_,&next_,&copy_,&sine_,&pulse_,&tri_})styleButton(*b);
+  prev_.onClick=[this]{stepPreset(-1);};next_.onClick=[this]{stepPreset(1);};copy_.onClick=[this]{copyPreset();};
+  sine_.onClick=[this]{waveTemplate(0);};pulse_.onClick=[this]{waveTemplate(1);};tri_.onClick=[this]{waveTemplate(2);};
   for(unsigned i=0;i<points_.size();++i){auto& s=points_[i];s.setSliderStyle(juce::Slider::LinearVertical);s.setTextBoxStyle(juce::Slider::NoTextBox,false,0,0);
    s.setColour(juce::Slider::trackColourId,juce::Colour(blue));s.setColour(juce::Slider::thumbColourId,juce::Colour(ink));s.setTooltip("Wave point "+juce::String(i+1));
    addAndMakeVisible(s);pointAttachments_[i]=std::make_unique<State::SliderAttachment>(state_,"wavePoint"+juce::String(i),s);}
   label(status_,"");status_.setJustificationType(juce::Justification::centredLeft);
-  setSize(780,490);timerCallback();startTimerHz(12);
+  setSize(840,650);timerCallback();startTimerHz(12);
  }
  ~Editor()override{stopTimer();}
  void paint(juce::Graphics& g)override{
   g.fillAll(juce::Colour(cream));g.setColour(textColour());g.setFont(juce::FontOptions(29.0f,juce::Font::bold));
   g.drawText("IROHA 8BIT",20,8,350,42,juce::Justification::centredLeft);
-  g.setFont(juce::FontOptions(12.0f));g.drawText("STUDIO IROHA  /  ALPHA",520,12,240,30,juce::Justification::centredRight);
-  g.setColour(juce::Colour(0xffe2edf4));g.fillRoundedRectangle(16,313,748,130,10);
-  g.setColour(textColour());g.drawText("CUSTOM WAVE  /  32 x 4 BIT",27,318,400,20,juce::Justification::centredLeft);
+  g.setFont(juce::FontOptions(12.0f));g.drawText("STUDIO IROHA  /  ALPHA",580,12,240,30,juce::Justification::centredRight);
+  g.setColour(juce::Colour(0xffe2edf4));g.fillRoundedRectangle(16,475,808,134,10);
+  g.setColour(textColour());g.drawText("CUSTOM WAVE  /  32 x 4 BIT",27,480,400,20,juce::Justification::centredLeft);
  }
  void resized()override{
-  for(unsigned i=0;i<choices_.size();++i){int x=16+static_cast<int>(i%3)*252,y=56+static_cast<int>(i/3)*51;
-   choices_[i].label.setBounds(x,y,244,17);choices_[i].control.setBounds(x,y+18,244,27);}
-  for(unsigned i=0;i<toggles_.size();++i)toggles_[i].control.setBounds(20+static_cast<int>(i)*250,159,230,25);
-  for(unsigned i=0;i<knobs_.size();++i){int x=16+static_cast<int>(i%12)*62;
-   knobs_[i].label.setBounds(x,190,62,19);knobs_[i].control.setBounds(x,210,62,94);}
-  for(unsigned i=0;i<points_.size();++i)points_[i].setBounds(26+static_cast<int>(i)*22,343,20,92);
-  status_.setBounds(20,451,740,24);
+  for(unsigned i=0;i<choices_.size();++i){int x=16+static_cast<int>(i%4)*204,y=56+static_cast<int>(i/4)*51;
+   choices_[i].label.setBounds(x,y,196,17);choices_[i].control.setBounds(x,y+18,196,27);}
+  prev_.setBounds(18,160,36,26);next_.setBounds(58,160,36,26);copy_.setBounds(102,160,180,26);
+  for(unsigned i=0;i<toggles_.size();++i)toggles_[i].control.setBounds(18+static_cast<int>(i)*203,193,198,25);
+  for(unsigned i=0;i<knobs_.size();++i){int x=16+static_cast<int>(i%8)*101,y=224+static_cast<int>(i/8)*121;
+   knobs_[i].label.setBounds(x,y,100,19);knobs_[i].control.setBounds(x,y+20,100,94);}
+  sine_.setBounds(570,479,72,24);pulse_.setBounds(646,479,72,24);tri_.setBounds(722,479,92,24);
+  for(unsigned i=0;i<points_.size();++i)points_[i].setBounds(23+static_cast<int>(i)*25,510,23,92);
+  status_.setBounds(20,616,800,24);
  }
 };
 }
