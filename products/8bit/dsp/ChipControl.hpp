@@ -90,6 +90,17 @@ public:
   triPeriod_=std::min(period,2047u);linearReload_=std::min(reload,127u);linear_=linearReload_;
   linearControl_=control;linearFlag_=true;triLength_=length;triOn_=true;sync();
  }
+ void stop(unsigned lane) noexcept {
+  if(lane<2)pulse_[lane].on=false;else if(lane==2)triOn_=false;else if(lane==3)noiseOn_=false;
+  sync();
+ }
+ void tune(unsigned lane,double hz) noexcept {
+  if(lane<2){auto& p=pulse_[lane];if(!p.sweep.enabled)p.period=static_cast<unsigned>(chip_.pulsePeriod(hz));}
+  else if(lane==2)triPeriod_=static_cast<unsigned>(chip_.trianglePeriod(hz));
+  sync();
+ }
+ int pulseTimer(double hz) const noexcept{return chip_.pulsePeriod(hz);}
+ int triangleTimer(double hz) const noexcept{return chip_.trianglePeriod(hz);}
  unsigned pulseVolume(unsigned i) const noexcept{return i<2?pulse_[i].env.volume():0;}
  unsigned pulsePeriod(unsigned i) const noexcept{return i<2?pulse_[i].period:0;}
  bool pulseLive(unsigned i) const noexcept{return i<2&&pulse_[i].on&&pulse_[i].length.live()&&!pulse_[i].muted(i);}
@@ -132,6 +143,15 @@ public:
   waveReg_=std::min(reg,2047u);waveLevel_=std::min(volume,3u);waveLength_=length;waveOn_=true;chip_.setWave(ram);chip_.wave(waveReg_,waveLevel_,length.live(),true);
  }
  void routing(unsigned left,unsigned right,unsigned lv=7,unsigned rv=7) noexcept {chip_.routing(left,right,lv,rv);}
+ void stop(unsigned lane) noexcept {
+  if(lane<2)pulse_[lane].on=false;else if(lane==2)waveOn_=false;else if(lane==3)noiseOn_=false;
+  sync();
+ }
+ void tune(unsigned lane,double hz) noexcept {
+  if(lane<2){auto& p=pulse_[lane];if(!p.sweep.enabled)p.reg=static_cast<unsigned>(GameBoy::pulseRegister(hz));}
+  else if(lane==2)waveReg_=static_cast<unsigned>(GameBoy::waveRegister(hz));
+  sync();
+ }
  unsigned pulseVolume(unsigned i) const noexcept{return i<2?pulse_[i].env.level:0;}
  unsigned pulseRegister(unsigned i) const noexcept{return i<2?pulse_[i].reg:0;}
  bool pulseLive(unsigned i) const noexcept{return i<2&&pulse_[i].on&&pulse_[i].length.live();}
