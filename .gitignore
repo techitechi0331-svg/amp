@@ -1,0 +1,7 @@
+/build/
+/out/
+.vs/
+*.vst3
+*.wav
+*.aiff
+*.zip
