@@ -3,11 +3,58 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <array>
 #include <memory>
+#include <atomic>
+#include <cstdlib>
 #include "ModernVoice.hpp"
 namespace iroha {
 class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
  using State=juce::AudioProcessorValueTreeState;
  State& state_;
+ std::atomic<unsigned>& audition_;
+ std::atomic<float>& peakL_;std::atomic<float>& peakR_;
+ std::array<juce::TextButton,13> keys_;
+ juce::TextButton save_{"Save preset"},load_{"Load preset"};
+ std::unique_ptr<juce::FileChooser> chooser_;
+ float displayL_=0,displayR_=0;
+ int messageTicks_=0;
+ void message(const juce::String& s){status_.setText(s,juce::dontSendNotification);messageTicks_=48;}
+ void savePreset(const juce::File& file){
+  juce::XmlElement xml("IROHA8BIT_PRESET_V1");
+  for(auto* raw:getAudioProcessor()->getParameters()){
+   if(auto* p=dynamic_cast<juce::RangedAudioParameter*>(raw))
+    xml.setAttribute(p->paramID,static_cast<double>(p->convertFrom0to1(p->getValue())));
+  }
+  message(file.withFileExtension("iroha8bit").replaceWithText(xml.toString())?"Preset saved":"Could not save preset");
+ }
+ void loadPreset(const juce::File& file){
+  if(!file.existsAsFile()||file.getSize()>65536){message("Invalid preset file");return;}
+  auto xml=juce::parseXML(file);
+  if(!xml||!xml->hasTagName("IROHA8BIT_PRESET_V1")){message("Unsupported preset format");return;}
+  std::vector<std::pair<juce::RangedAudioParameter*,float>> values;
+  for(auto* raw:getAudioProcessor()->getParameters()){
+   if(auto* p=dynamic_cast<juce::RangedAudioParameter*>(raw)){
+    if(!xml->hasAttribute(p->paramID)){message("Preset parameter missing");return;}
+    const auto s=xml->getStringAttribute(p->paramID);const char* start=s.toRawUTF8();char* end=nullptr;
+    const double v=std::strtod(start,&end);const auto range=p->getNormalisableRange();
+    if(end==start||*end||!std::isfinite(v)||v<range.start-1e-6||v>range.end+1e-6){message("Invalid preset value");return;}
+    values.emplace_back(p,p->convertTo0to1(static_cast<float>(v)));
+   }
+  }
+  for(auto [p,v]:values){p->beginChangeGesture();p->setValueNotifyingHost(v);p->endChangeGesture();}
+  message("Preset loaded");
+ }
+ void chooseFile(bool save){
+  if(chooser_)return;
+  chooser_=std::make_unique<juce::FileChooser>(save?"Save IROHA 8BIT preset":"Load IROHA 8BIT preset",juce::File{},"*.iroha8bit");
+  const auto flags=save?juce::FileBrowserComponent::saveMode|juce::FileBrowserComponent::canSelectFiles|juce::FileBrowserComponent::warnAboutOverwriting:juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles;
+  juce::Component::SafePointer<Editor> self(this);
+  chooser_->launchAsync(flags,[self,save](const juce::FileChooser& fc){
+   if(self==nullptr)return;
+   const auto file=fc.getResult();
+   if(file!=juce::File{}){if(save)self->savePreset(file);else self->loadPreset(file);}
+   juce::MessageManager::callAsync([self]{if(self!=nullptr)self->chooser_.reset();});
+  });
+ }
  static constexpr auto ink=0xff47536a, cream=0xfff7f3ed, blue=0xffb9ddf3, pink=0xffedc8dc;
  struct Choice {juce::Label label;juce::ComboBox control;std::unique_ptr<State::ComboBoxAttachment> attachment;};
  struct Knob {juce::Label label;juce::Slider control;std::unique_ptr<State::SliderAttachment> attachment;};
@@ -111,10 +158,15 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
   for(unsigned i=12;i<16;++i)knobs_[i].control.setEnabled(edit);
   toggles_[3].control.setEnabled(edit);
   copy_.setEnabled(modern);sine_.setEnabled(custom);pulse_.setEnabled(custom);tri_.setEnabled(custom);
-  status_.setText(modern?(edit?"EDIT MODE | Settings apply to new notes":"PRESET MODE | Enable Edit Sound to customise"):"CHIP MODE | MIDI CH 1/2 pulse, 3 wave, 4/10 noise",juce::dontSendNotification);
+  displayL_=std::max(peakL_.load(std::memory_order_relaxed),displayL_*.78f);
+  displayR_=std::max(peakR_.load(std::memory_order_relaxed),displayR_*.78f);
+  repaint(550,150,270,45);
+  if(messageTicks_>0){--messageTicks_;return;}
+  status_.setText(modern?(edit?"EDIT MODE | Filter / vibrato live; other controls on new notes":"PRESET MODE | Enable Edit Sound to customise"):"CHIP MODE | MIDI CH 1/2 pulse, 3 wave, 4/10 noise",juce::dontSendNotification);
  }
 public:
- Editor(juce::AudioProcessor& proc,State& state):AudioProcessorEditor(proc),state_(state){
+ Editor(juce::AudioProcessor& proc,State& state,std::atomic<unsigned>& audition,std::atomic<float>& left,std::atomic<float>& right)
+  :AudioProcessorEditor(proc),state_(state),audition_(audition),peakL_(left),peakR_(right){
   choice(0,"mode","ENGINE");choice(1,"modernPreset","MODERN PRESET");choice(2,"chipPreset","CHIP PRESET");
   choice(3,"waveShape","WAVE");choice(4,"division","ARP RATE");choice(5,"order","ARP ORDER");choice(6,"octaves","ARP OCTAVES");choice(7,"filterMode","FILTER");
   knob(0,"gain","VOLUME");knob(1,"duty","DUTY");knob(2,"attack","ATTACK");knob(3,"decay","DECAY");
@@ -128,16 +180,30 @@ public:
   for(unsigned i=0;i<points_.size();++i){auto& s=points_[i];s.setSliderStyle(juce::Slider::LinearVertical);s.setTextBoxStyle(juce::Slider::NoTextBox,false,0,0);
    s.setColour(juce::Slider::trackColourId,juce::Colour(blue));s.setColour(juce::Slider::thumbColourId,juce::Colour(ink));s.setTooltip("Wave point "+juce::String(i+1));
    addAndMakeVisible(s);pointAttachments_[i]=std::make_unique<State::SliderAttachment>(state_,"wavePoint"+juce::String(i),s);}
+  styleButton(save_);styleButton(load_);save_.onClick=[this]{chooseFile(true);};load_.onClick=[this]{chooseFile(false);};
+  static constexpr const char* names[]{"C","C#","D","D#","E","F","F#","G","G#","A","A#","B","C"};
+  for(unsigned k=0;k<keys_.size();++k){
+   auto& b=keys_[k];b.setButtonText(names[k]);styleButton(b);
+   b.setColour(juce::TextButton::buttonColourId,juce::String(names[k]).containsChar('#')?juce::Colour(0xffccd5e2):juce::Colours::white);
+   b.onStateChange=[this,k]{if(keys_[k].isDown())audition_.fetch_or(1u<<k,std::memory_order_relaxed);else audition_.fetch_and(~(1u<<k),std::memory_order_relaxed);};
+  }
   label(status_,"");status_.setJustificationType(juce::Justification::centredLeft);
-  setSize(840,650);timerCallback();startTimerHz(12);
+  setSize(840,720);timerCallback();startTimerHz(12);
  }
- ~Editor()override{stopTimer();}
+ ~Editor()override{stopTimer();audition_.store(0,std::memory_order_relaxed);chooser_.reset();}
  void paint(juce::Graphics& g)override{
   g.fillAll(juce::Colour(cream));g.setColour(textColour());g.setFont(juce::FontOptions(29.0f,juce::Font::bold));
   g.drawText("IROHA 8BIT",20,8,350,42,juce::Justification::centredLeft);
   g.setFont(juce::FontOptions(12.0f));g.drawText("STUDIO IROHA  /  ALPHA",580,12,240,30,juce::Justification::centredRight);
   g.setColour(juce::Colour(0xffe2edf4));g.fillRoundedRectangle(16,475,808,134,10);
   g.setColour(textColour());g.drawText("CUSTOM WAVE  /  32 x 4 BIT",27,480,400,20,juce::Justification::centredLeft);
+  auto meter=[&](float peak,int y,const char* name){
+   const auto db=20.f*std::log10(std::max(peak,.001f));const float n=std::clamp((db+60)/60,0.f,1.f);
+   g.setColour(textColour());g.drawText(name,552,y,18,12,juce::Justification::centredLeft);
+   g.setColour(juce::Colour(0xffddd5da));g.fillRoundedRectangle(574.f,static_cast<float>(y),220.f,10.f,3.f);
+   g.setColour(peak>=1?juce::Colour(0xffdf7777):juce::Colour(0xff79b8a7));g.fillRoundedRectangle(574.f,static_cast<float>(y),220.f*n,10.f,3.f);
+  };meter(displayL_,160,"L");meter(displayR_,176,"R");
+  g.setColour(textColour());g.drawText("AUDITION  /  C4 - C5",20,612,500,18,juce::Justification::centredLeft);
  }
  void resized()override{
   for(unsigned i=0;i<choices_.size();++i){int x=16+static_cast<int>(i%4)*204,y=56+static_cast<int>(i/4)*51;
@@ -148,7 +214,9 @@ public:
    knobs_[i].label.setBounds(x,y,100,19);knobs_[i].control.setBounds(x,y+20,100,94);}
   sine_.setBounds(570,479,72,24);pulse_.setBounds(646,479,72,24);tri_.setBounds(722,479,92,24);
   for(unsigned i=0;i<points_.size();++i)points_[i].setBounds(23+static_cast<int>(i)*25,510,23,92);
-  status_.setBounds(20,616,800,24);
+  save_.setBounds(291,160,112,26);load_.setBounds(411,160,112,26);
+  for(unsigned k=0;k<keys_.size();++k)keys_[k].setBounds(20+static_cast<int>(k)*61,633,59,46);
+  status_.setBounds(20,687,800,24);
  }
 };
 }
