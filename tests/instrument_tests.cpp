@@ -16,6 +16,13 @@ int main(){
   for(at=0;at<static_cast<int>(sr*.51);++at)arp.tick(sink);
   check(count==5&&pitches[0]==60&&pitches[1]==64&&pitches[2]==67&&pitches[3]==64&&pitches[4]==60,"arp order");
   check(times[0]==0&&std::abs(times[1]-sr/8)<=1&&std::abs(times[4]-sr/2)<=1&&offs==4,"arp clock and gate");
+  // A tempo change preserves fractional progress through the pending step.
+  arp.prepare(sr,{true,120,.5,4,1,ArpOrder::up});count=0;offs=0;
+  arp.input({0,EventType::noteOn,0,60,100},sink);
+  for(at=0;at<static_cast<int>(sr/16);++at)arp.tick(sink);
+  arp.setTempo(240);
+  for(;at<static_cast<int>(sr*.11);++at)arp.tick(sink);
+  check(count>=2&&std::abs(times[1]-sr*3/32)<=2,"tempo phase continuity");
   // Exact 32-sample delay + sample-accurate MIDI.
   Instrument ins;ins.prepare(sr,InstrumentMode::modern);std::array<float,512> l{},r{};
   const std::array ev{MidiEvent{17,EventType::noteOn,0,60,127}};
@@ -28,6 +35,11 @@ int main(){
   check(ins.activeModernVoices()==0,"panic");for(unsigned i=32;i<512;++i)check(l[i]==0,"panic delay flush");
   for(unsigned p=0;p<modernPresets.size();++p){ins.prepare(sr,InstrumentMode::modern);check(ins.selectPreset(p),"modern preset");ins.render(l,r,ev);double energy=0;for(float x:l){check(std::isfinite(x),"preset finite");energy+=x*x;}check(energy>1e-9,"preset audible");}
   check(!ins.selectPreset(999),"invalid preset");
+  for(auto mode:{InstrumentMode::modern,InstrumentMode::nesNtsc,InstrumentMode::nesPal,InstrumentMode::dmg}){
+   ins.prepare(sr,mode);ins.render(l,r,ev);ins.resetPlayback();
+   ins.render(l,r);for(auto x:l)check(std::abs(x)<1e-12,"reset playback silence");
+   check(ins.render(l,r,ev),"play after reset");
+  }
   for(auto mode:{InstrumentMode::modern,InstrumentMode::nesNtsc,InstrumentMode::nesPal,InstrumentMode::dmg}){
    Instrument a,b;a.prepare(sr,mode,{true,120,.5,4,1,ArpOrder::up});b.prepare(sr,mode,{true,120,.5,4,1,ArpOrder::up});
    std::array<float,512> x{},y{},z{},w{};
