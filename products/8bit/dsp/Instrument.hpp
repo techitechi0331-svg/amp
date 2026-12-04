@@ -35,6 +35,9 @@ public:
  }
  // Audio-thread owned, or set before rendering; custom coefficients prepared outside render.
  void setModernPatch(const ModernPatch& p) noexcept {patch_=p;modern_.setPatch(p);}
+ void updateModernLive(const Patch& p) noexcept {
+  if(mode_==InstrumentMode::modern)modern_.forActiveVoices([&](ModernVoice& v){v.updateLive(p);});
+ }
  void setGain(double x) noexcept {target_=std::clamp(finiteOr(x,1),0.,2.);gain_.setTarget(target_);}
  bool render(std::span<float> l,std::span<float> r,std::span<const MidiEvent> ev={}) noexcept {
   if(l.size()!=r.size()||(!l.empty()&&l.data()==r.data()))return false;
