@@ -19,3 +19,13 @@ jobs:
       - run: cmake --build build --config Release
       - run: ctest --test-dir build -C Release --output-on-failure -LE benchmark
       - run: ctest --test-dir build -C Release -V -L benchmark
+      - name: Generate audition WAVs and metrics
+        if: runner.os == 'Linux'
+        run: ./build/ise_preset_audit build/preset-audit --wav
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: preset-audit-${{ runner.os }}
+          path: build/preset-audit/
+          if-no-files-found: warn
+          retention-days: 14
