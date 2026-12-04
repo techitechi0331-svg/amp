@@ -112,6 +112,12 @@ public:
   if(isGb()){gb_.prepare(sr_);gbOut_.prepare(sr_,4194304.,profile);gbOut_.prime(gb_);}
   else{nes_.prepare(sr_,m==Machine::nesPal?NesRegion::pal:NesRegion::ntsc);nesOut_.prepare(sr_,m==Machine::nesPal?1662607.:1789773.,profile);nesOut_.prime(nes_);}
  }
+ // Reset voices and reconstruction history without rebuilding FIR coefficients.
+ void resetPlayback() noexcept {
+  lanes_.fill(Lane{});pedal_.fill(false);bend_.fill(0);for(auto& a:counts_)a.fill(0);
+  if(isGb()){gb_.prepare(sr_);gbOut_.prime(gb_);}
+  else {nes_.prepare(sr_,machine_==Machine::nesPal?NesRegion::pal:NesRegion::ntsc);nesOut_.prime(nes_);}
+ }
  bool selectPreset(unsigned index) noexcept {if(index>=factoryChipPresets.size())return false;preset_=factoryChipPresets[index];return true;}
  void setGain(double gain) noexcept {gain_=std::clamp(finiteOr(gain,1),0.,2.);}
  int assignedNote(unsigned lane)const noexcept{return lane<4?lanes_[lane].note:-1;}
