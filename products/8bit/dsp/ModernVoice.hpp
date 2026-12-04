@@ -1,5 +1,6 @@
 #pragma once
 #include "Synth.hpp"
+#include "PresetGain.hpp"
 namespace ise::chip {
 enum class ModernWave { pulse,triangle,saw,sine,custom,noise };
 struct Wave32 {
@@ -165,7 +166,7 @@ inline constexpr std::array<ModernPreset,96> modernPresets{{
 }};
 inline ModernPatch modernPatch(unsigned i) noexcept {
  const auto& v=modernPresets[std::min<std::size_t>(i,modernPresets.size()-1)];
- ModernPatch p;p.wave=v.wave;p.basic.duty=v.duty;p.basic.envelope={v.attack,v.decay,v.sustain,v.release};p.basic.voiceGain=.025;
+ ModernPatch p;p.wave=v.wave;p.basic.duty=v.duty;p.basic.envelope={v.attack,v.decay,v.sustain,v.release};p.basic.voiceGain=.025*modernPresetGain(i);
  p.glideSeconds=v.glide;p.pitchSemitones=v.pitch;p.pitchSeconds=v.pitchTime;p.noiseHz=v.noiseHz;p.shortNoise=v.shortNoise;
  std::array<unsigned,32> a{};for(unsigned j=0;j<32;++j){
   const double x=2*std::numbers::pi*j/32;
