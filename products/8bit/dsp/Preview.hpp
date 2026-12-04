@@ -17,13 +17,14 @@ public:
  void prepare(double sr) noexcept {
   sr=rate(sr);tailLength_=static_cast<unsigned>(sr*2.1);
   for(unsigned i=0;i<4;++i)engines_[i].prepare(sr,static_cast<InstrumentMode>(i),{},i==3?OutputProfile::dmgApprox:i?OutputProfile::nesFrontLoader:OutputProfile::clean);
+  for(auto& e:engines_){e.setGain(.25);e.resetPlayback();}
   mode_=0;chipPreset_=0;ready_=true;clear();
  }
  void configure(unsigned mode,unsigned chipPreset,const ModernPatch& patch,bool edit,double gain,bool reset=false) noexcept {
   if(!ready_)return;
   mode=std::min(mode,3u);chipPreset=std::min(chipPreset,7u);
   if(reset||mode!=mode_||(mode!=0&&chipPreset!=chipPreset_)){
-   mode_=mode;clear();chipPreset_=chipPreset;
+   mode_=mode;engines_[mode_].setGain(.25*std::clamp(finiteOr(gain,1),0.,1.5));clear();chipPreset_=chipPreset;
    if(mode_)engines_[mode_].selectPreset(chipPreset_);
   }
   auto& e=engines_[mode_];e.setGain(.25*std::clamp(finiteOr(gain,1),0.,1.5));
