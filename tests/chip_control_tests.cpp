@@ -16,7 +16,7 @@ int main(){
   check(a.pulseVolume(0)>=2&&a.pulseVolume(0)<=4,"NES frame decay rate");
   a.prepare(sr);n.trigger(15,true,false);a.triggerPulse(0,100,2,n,{2,true});
   for(int i=0;i<static_cast<int>(sr*.025);++i)a.next();check(!a.pulseLive(0),"NES length");
-  a.prepare(sr);a.triggerPulse(0,100,2,n,{0,false},sw);
+  a.prepare(sr);sw.trigger(0,1,true,true);a.triggerPulse(0,100,2,n,{0,false},sw);
   for(int i=0;i<static_cast<int>(sr*.009);++i)a.next();check(a.pulsePeriod(0)==49,"NES sweep");
   a.triggerTriangle(100,2,false,{0,false});for(int i=0;i<static_cast<int>(sr*.020);++i)a.next();check(a.triangleLinear()==0,"NES linear counter");
   GbInstrument b;b.prepare(sr);g.trigger(12,1,false);b.triggerPulse(0,1000,2,g,{0,false});
