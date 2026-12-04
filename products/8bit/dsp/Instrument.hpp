@@ -10,15 +10,21 @@ class Instrument {
  InstrumentMode mode_=InstrumentMode::modern;
  ModernPatch patch_=modernPatch(0);
  std::array<float,32> delay_{};unsigned pos_=0;
- LinearRamp gain_;double target_=1;
+ LinearRamp gain_;double target_=1,sr_=48000;
 public:
  static constexpr unsigned latencySamples=32;
  // Non realtime: resets playback; wrapper must not change mode from render thread.
  void prepare(double sr,InstrumentMode mode,ArpSettings arp={},OutputProfile profile=OutputProfile::clean) noexcept {
-  sr=rate(sr);mode_=mode;delay_.fill(0);pos_=0;gain_.prepare(sr,.01,target_);
+  sr=rate(sr);sr_=sr;mode_=mode;delay_.fill(0);pos_=0;gain_.prepare(sr,.01,target_);
   if(mode==InstrumentMode::modern){modern_.prepare(sr);modern_.setPatch(patch_);arp_.prepare(sr,arp);}
   else chip_.prepare(sr,mode==InstrumentMode::dmg?Machine::dmg:mode==InstrumentMode::nesPal?Machine::nesPal:Machine::nesNtsc,profile);
  }
+ void resetPlayback(ArpSettings arp={}) noexcept {
+  delay_.fill(0);pos_=0;gain_.reset(target_);
+  if(mode_==InstrumentMode::modern){modern_.reset();arp_.prepare(sr_,arp);}
+  else chip_.resetPlayback();
+ }
+ void setTempo(double bpm) noexcept {if(mode_==InstrumentMode::modern)arp_.setTempo(bpm);}
  bool selectPreset(unsigned index) noexcept {
   if(mode_!=InstrumentMode::modern)return chip_.selectPreset(index);
   if(index>=modernPresets.size())return false;
