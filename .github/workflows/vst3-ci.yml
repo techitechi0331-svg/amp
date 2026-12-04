@@ -36,3 +36,30 @@ jobs:
           path: out/
           if-no-files-found: error
           retention-days: 14
+      - name: Validate VST3 with pinned pluginval
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $release = Invoke-RestMethod 'https://api.github.com/repos/Tracktion/pluginval/releases/tags/v1.0.4'
+          $asset = @($release.assets | Where-Object { $_.name -match '(?i)windows.*\.zip$' })
+          if ($asset.Count -ne 1) { throw 'Expected one Windows pluginval archive' }
+          Invoke-WebRequest $asset[0].browser_download_url -OutFile pluginval.zip
+          Expand-Archive pluginval.zip -DestinationPath validator -Force
+          $exe = Get-ChildItem validator -Recurse -File -Filter pluginval.exe | Select-Object -First 1
+          $bundle = Get-ChildItem out -Recurse -Directory -Filter 'IROHA 8BIT.vst3' | Select-Object -First 1
+          if (!$exe -or !$bundle) { throw 'Validator or bundle missing' }
+          New-Item -ItemType Directory -Path validation -Force | Out-Null
+          $logs = (Resolve-Path validation).Path
+          $args = '--strictness-level 5 --validate-in-process --timeout-ms 60000 --output-dir "' + $logs + '" --validate "' + $bundle.FullName + '"'
+          $p = Start-Process -FilePath $exe.FullName -ArgumentList $args -Wait -PassThru
+          Get-ChildItem validation -Recurse -File | ForEach-Object { Get-Content $_.FullName }
+          if ($p.ExitCode -ne 0) { throw "pluginval exit code $($p.ExitCode)" }
+          $passed = Get-ChildItem validation -Recurse -File | Select-String -Pattern 'ALL TESTS PASSED|SUCCESS' -Quiet
+          if (!$passed) { throw 'No explicit pluginval success marker found' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pluginval-report
+          path: validation/
+          if-no-files-found: warn
+          retention-days: 14
