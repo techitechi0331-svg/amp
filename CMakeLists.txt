@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(IrohaSynthEngine VERSION 0.8.0 LANGUAGES CXX)
+project(IrohaSynthEngine VERSION 0.9.0 LANGUAGES CXX)
 add_library(ise_core INTERFACE)
 target_include_directories(ise_core INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/engine/core")
 target_compile_features(ise_core INTERFACE cxx_std_20)
@@ -49,4 +49,15 @@ if(BUILD_TESTING)
   target_link_libraries(ise_instrument_benchmark PRIVATE ise_core)
   add_test(NAME ise_instrument_benchmark COMMAND ise_instrument_benchmark)
   set_tests_properties(ise_instrument_benchmark PROPERTIES LABELS benchmark)
+endif()
+
+option(ISE_BUILD_VST3 "Build IROHA 8BIT VST3 with JUCE" OFF)
+if(ISE_BUILD_VST3)
+  include(FetchContent)
+  FetchContent_Declare(JUCE
+    GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
+    GIT_TAG 9.0.2
+    GIT_SHALLOW TRUE)
+  FetchContent_MakeAvailable(JUCE)
+  add_subdirectory(products/8bit/plugin)
 endif()
