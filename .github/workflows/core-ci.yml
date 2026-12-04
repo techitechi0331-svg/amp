@@ -19,6 +19,8 @@ jobs:
       - run: cmake --build build --config Release
       - run: ctest --test-dir build -C Release --output-on-failure -LE benchmark
       - run: ctest --test-dir build -C Release -V -L benchmark
+      - name: Print maximum-voice headroom metrics
+        run: ctest --test-dir build -C Release -V -R ise_preset_headroom_tests
       - name: Generate audition WAVs and metrics
         if: runner.os == 'Linux'
         run: ./build/ise_preset_audit build/preset-audit --wav
